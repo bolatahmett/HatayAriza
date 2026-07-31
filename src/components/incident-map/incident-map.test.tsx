@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { forwardRef, useImperativeHandle } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -85,8 +85,55 @@ const seedReport: Report = {
   device_id: 'demo',
 };
 
+function setDesktopViewport(matches: boolean) {
+  const changeListeners = new Set<(event: MediaQueryListEvent) => void>();
+  const mediaQueryList = {
+    matches,
+    media: '(min-width: 768px)',
+    onchange: null,
+    addEventListener: vi.fn(
+      (type: string, listener: (event: MediaQueryListEvent) => void) => {
+        if (type === 'change') changeListeners.add(listener);
+      },
+    ),
+    removeEventListener: vi.fn(
+      (type: string, listener: (event: MediaQueryListEvent) => void) => {
+        if (type === 'change') changeListeners.delete(listener);
+      },
+    ),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn((event: MediaQueryListEvent) => {
+      changeListeners.forEach((listener) => listener(event));
+      return true;
+    }),
+  };
+
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn().mockReturnValue(mediaQueryList),
+  });
+
+  return {
+    setMatches(nextMatches: boolean) {
+      mediaQueryList.matches = nextMatches;
+      mediaQueryList.dispatchEvent({
+        matches: nextMatches,
+        media: mediaQueryList.media,
+      } as MediaQueryListEvent);
+    },
+  };
+}
+
+async function openSelectedReport(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(
+    await screen.findByRole('button', { name: 'Arıza detayını aç' }),
+  );
+}
+
 describe('IncidentMap citizen reporting flow', () => {
   beforeEach(() => {
+    setDesktopViewport(true);
     localStorage.clear();
     mocks.fetchReports.mockReset().mockResolvedValue([seedReport]);
     mocks.createReport.mockReset();
@@ -171,7 +218,7 @@ describe('IncidentMap citizen reporting flow', () => {
     const user = userEvent.setup();
     render(<IncidentMap />);
 
-    await screen.findByText(seedReport.description);
+    await openSelectedReport(user);
     await user.click(
       screen.getByRole('button', { name: 'Bu arıza devam ediyor' }),
     );
@@ -211,7 +258,7 @@ describe('IncidentMap citizen reporting flow', () => {
       screen.getByPlaceholderText('Adres veya mahalle ara'),
       'Harbiye',
     );
-    await user.click(screen.getByRole('button', { name: 'Ara', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Ara' }));
     await user.click(
       await screen.findByRole('button', {
         name: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
@@ -221,9 +268,128 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(screen.getByPlaceholderText('Adres veya mahalle ara')).toHaveValue(
       'Harbiye Mahallesi, Defne/Hatay, Türkiye',
     );
+    expect(
+      screen.getByPlaceholderText('Adres veya mahalle ara'),
+    ).toBeVisible();
     expect(mocks.flyTo).toHaveBeenCalledWith(
       { lng: 36.1458, lat: 36.1302 },
       15,
+    );
+  });
+
+  it('uses mobile panel defaults and collapses search after choosing a result', async () => {
+    setDesktopViewport(false);
+    mocks.searchPlaces.mockResolvedValue([
+      {
+        placeName: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+        point: { lng: 36.1458, lat: 36.1302 },
+      },
+    ]);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    expect(
+      await screen.findByRole('button', { name: 'Adres ara' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.getByRole('button', { name: 'Arıza detayını aç' }),
+    ).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Adres ara' }));
+    await user.type(
+      screen.getByPlaceholderText('Adres veya mahalle ara'),
+      'Harbiye',
+    );
+    await user.click(screen.getByRole('button', { name: 'Ara' }));
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+      }),
+    );
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toBeVisible();
+  });
+
+  it('preserves a deliberate search choice across viewport changes', async () => {
+    const viewport = setDesktopViewport(true);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await screen.findByText('HatayArıza');
+
+    await user.click(screen.getByRole('button', { name: 'Aramayı kapat' }));
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    act(() => viewport.setMatches(false));
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    act(() => viewport.setMatches(true));
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+  });
+
+  it('opens and focuses the selected marker report', async () => {
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await screen.findByRole('button', { name: 'Arıza detayını aç' });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Yol arızasını seç' }),
+    );
+    expect(screen.getByText(seedReport.description)).toBeVisible();
+    expect(mocks.flyTo).toHaveBeenCalledWith({ lng: 36.2, lat: 36.2 }, 15);
+
+    mocks.flyTo.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Haritada göster' }));
+    expect(mocks.flyTo).toHaveBeenCalledWith({ lng: 36.2, lat: 36.2 }, 16);
+    expect(screen.getByText(seedReport.description)).toBeVisible();
+  });
+
+  it('shows Turkish feedback instead of focusing invalid report coordinates', async () => {
+    mocks.fetchReports.mockResolvedValue([
+      { ...seedReport, longitude: Number.NaN },
+    ]);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await screen.findByRole('button', { name: 'Arıza detayını aç' });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Yol arızasını seç' }),
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Arızanın harita konumu geçersiz.',
+    );
+    expect(mocks.flyTo).not.toHaveBeenCalled();
+  });
+
+  it('dismisses only the current notice and allows a later notice', async () => {
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await screen.findByText('HatayArıza');
+
+    await user.click(screen.getByRole('button', { name: 'Arıza Bildir' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Haritada arızanın olduğu noktaya dokunun.',
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Bildirimi kapat' }),
+    );
+    expect(
+      screen.queryByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Arıza Bildir' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Haritada arızanın olduğu noktaya dokunun.',
     );
   });
 
@@ -236,7 +402,7 @@ describe('IncidentMap citizen reporting flow', () => {
     const user = userEvent.setup();
     render(<IncidentMap />);
 
-    await screen.findByText(seedReport.description);
+    await openSelectedReport(user);
     await user.click(
       screen.getByRole('button', { name: 'Bu arıza devam ediyor' }),
     );
@@ -273,6 +439,7 @@ describe('IncidentMap citizen reporting flow', () => {
       created.description,
     );
     await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+    await openSelectedReport(user);
     await screen.findByText(created.description);
 
     await user.click(screen.getByRole('button', { name: 'Kaydı sil' }));
@@ -288,5 +455,8 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Bildiriminiz silindi.',
     );
+    expect(
+      screen.getByRole('button', { name: 'Arıza detayını aç' }),
+    ).toBeVisible();
   });
 });

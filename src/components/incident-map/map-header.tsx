@@ -1,11 +1,14 @@
 'use client';
 
-import { LoaderCircle, MapPin, Search } from 'lucide-react';
+import { ChevronUp, LoaderCircle, MapPin, Search } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 
 type MapHeaderProps = {
+  expanded: boolean;
   searchValue: string;
   searching: boolean;
   searchError: string | null;
+  onExpandedChange: (expanded: boolean) => void;
   onSearchChange: (value: string) => void;
   onSearchSubmit: () => void;
   demoMode: boolean;
@@ -15,15 +18,49 @@ const focusRing =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta focus-visible:ring-offset-2';
 
 export function MapHeader({
+  expanded,
   searchValue,
   searching,
   searchError,
+  onExpandedChange,
   onSearchChange,
   onSearchSubmit,
   demoMode,
 }: MapHeaderProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const wasExpandedRef = useRef(expanded);
+
+  useEffect(() => {
+    if (expanded) {
+      inputRef.current?.focus();
+    } else if (wasExpandedRef.current) {
+      triggerRef.current?.focus();
+    }
+    wasExpandedRef.current = expanded;
+  }, [expanded]);
+
+  if (!expanded) {
+    return (
+      <button
+        aria-controls="map-search-panel"
+        aria-expanded={false}
+        className={`flex min-h-11 items-center gap-2 rounded-2xl border border-ink/10 bg-paper/95 px-4 text-sm font-extrabold text-ink shadow-civic backdrop-blur ${focusRing}`}
+        onClick={() => onExpandedChange(true)}
+        ref={triggerRef}
+        type="button"
+      >
+        <Search aria-hidden="true" className="size-4 text-terracotta" />
+        Adres ara
+      </button>
+    );
+  }
+
   return (
-    <header className="rounded-civic border border-ink/10 bg-paper/95 p-4 shadow-civic backdrop-blur md:p-5">
+    <header
+      className="rounded-civic border border-ink/10 bg-paper/95 p-4 shadow-civic backdrop-blur md:p-5"
+      id="map-search-panel"
+    >
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -38,11 +75,23 @@ export function MapHeader({
             Kent sorunlarını birlikte görünür kılalım
           </p>
         </div>
-        {demoMode ? (
-          <span className="shrink-0 rounded-full border border-teal/20 bg-teal/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.12em] text-teal">
-            Demo
-          </span>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-2">
+          {demoMode ? (
+            <span className="rounded-full border border-teal/20 bg-teal/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.12em] text-teal">
+              Demo
+            </span>
+          ) : null}
+          <button
+            aria-controls="map-search-panel"
+            aria-expanded={true}
+            aria-label="Aramayı kapat"
+            className={`grid size-11 shrink-0 place-items-center rounded-xl text-ink/65 transition hover:bg-mist ${focusRing}`}
+            onClick={() => onExpandedChange(false)}
+            type="button"
+          >
+            <ChevronUp aria-hidden="true" className="size-5" />
+          </button>
+        </div>
       </div>
 
       <form
@@ -60,12 +109,13 @@ export function MapHeader({
             maxLength={120}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Adres veya mahalle ara"
+            ref={inputRef}
             type="search"
             value={searchValue}
           />
           <button
             aria-label="Ara"
-            className={`grid size-9 shrink-0 place-items-center rounded-xl bg-ink text-white transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-45 ${focusRing}`}
+            className={`grid size-11 shrink-0 place-items-center rounded-xl bg-ink text-white transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-45 ${focusRing}`}
             disabled={searching || searchValue.trim().length === 0}
             type="submit"
           >

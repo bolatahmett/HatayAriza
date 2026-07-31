@@ -16,6 +16,7 @@ const googleState = vi.hoisted(() => ({
   mapContainer: null as HTMLElement | null,
   mapOptions: null as null | Record<string, unknown>,
   panTo: vi.fn(),
+  pinOptions: [] as Array<Record<string, unknown>>,
   setOptions: vi.fn(),
   setZoom: vi.fn(),
 }));
@@ -50,8 +51,21 @@ vi.mock('@googlemaps/js-api-loader', () => {
   }
 
   class MockPinElement {
-    constructor() {
+    constructor(
+      options: {
+        glyph?: HTMLElement;
+        glyphSrc?: URL | string | null;
+      } = {},
+    ) {
+      googleState.pinOptions.push(options);
       const element = document.createElement('span');
+      element.className = 'mock-google-pin';
+      if (options.glyphSrc) {
+        const image = document.createElement('img');
+        image.alt = '';
+        image.src = options.glyphSrc.toString();
+        element.append(image);
+      }
       Object.defineProperty(element, 'element', {
         get() {
           throw new Error('Deprecated PinElement.element was accessed');
@@ -124,6 +138,7 @@ describe('Google MapCanvas bridge', () => {
     googleState.mapContainer = null;
     googleState.mapOptions = null;
     googleState.panTo.mockReset();
+    googleState.pinOptions = [];
     googleState.setOptions.mockReset();
     googleState.setZoom.mockReset();
     baseProps.onLocationSelect.mockReset();
@@ -278,6 +293,44 @@ describe('Google MapCanvas bridge', () => {
     fireEvent.click(marker);
 
     expect(onReportSelect).toHaveBeenCalledWith('water-1');
+  });
+
+  it('renders the category glyph through glyphSrc and selected marker state', async () => {
+    const report: Report = {
+      id: 'water-1',
+      latitude: 36.2067,
+      longitude: 36.2027,
+      incident_type: 'Water',
+      description: 'Su basıncı düşük.',
+      photo_url: null,
+      status: 'OPEN',
+      confirmation_count: 3,
+      created_at: '2026-07-31T07:00:00.000Z',
+      updated_at: '2026-07-31T07:00:00.000Z',
+    };
+    const props = { ...baseProps, reports: [report], selectingLocation: false };
+    const { rerender } = render(<MapCanvas {...props} />);
+
+    const marker = await screen.findByRole('button', {
+      name: 'Su arızası: Su basıncı düşük.',
+    });
+    const glyphImage = marker.querySelector('img');
+    expect(glyphImage).not.toBeNull();
+    const glyphSrc = glyphImage?.getAttribute('src') ?? '';
+    expect(glyphSrc).toMatch(/^data:image\/svg\+xml,/);
+    expect(decodeURIComponent(glyphSrc)).toContain('lucide-droplets');
+    expect(decodeURIComponent(glyphSrc)).toContain('stroke="white"');
+    expect(googleState.pinOptions[0]).not.toHaveProperty('glyph');
+    expect(marker).toHaveAttribute('data-selected', 'false');
+
+    rerender(<MapCanvas {...props} selectedReportId="water-1" />);
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', {
+          name: 'Su arızası: Su basıncı düşük.',
+        }),
+      ).toHaveAttribute('data-selected', 'true'),
+    );
   });
 
   it('shows the setup error when Google rejects authentication', async () => {

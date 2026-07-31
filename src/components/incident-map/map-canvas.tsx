@@ -1,6 +1,7 @@
 'use client';
 
 import { importLibrary, setOptions } from '@googlemaps/js-api-loader';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   forwardRef,
   useEffect,
@@ -9,10 +10,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  getIncidentColor,
-  getIncidentLabel,
-} from '@/lib/incident-metadata';
+import { getIncidentMetadata } from '@/lib/incident-metadata';
 import { filterReports } from '@/lib/report-view';
 import type { IncidentFilter, Report } from '@/types/report';
 
@@ -59,6 +57,24 @@ type GoogleAuthWindow = Window & {
 
 let configuredApiKey: string | null = null;
 let googleLibrariesPromise: Promise<GoogleLibraries> | null = null;
+const incidentGlyphSrcCache = new Map<
+  ReturnType<typeof getIncidentMetadata>['icon'],
+  string
+>();
+
+function getIncidentGlyphSrc(
+  Icon: ReturnType<typeof getIncidentMetadata>['icon'],
+) {
+  const cachedGlyphSrc = incidentGlyphSrcCache.get(Icon);
+  if (cachedGlyphSrc) return cachedGlyphSrc;
+
+  const svg = renderToStaticMarkup(
+    <Icon aria-hidden="true" color="white" size={14} strokeWidth={2.6} />,
+  );
+  const glyphSrc = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  incidentGlyphSrcCache.set(Icon, glyphSrc);
+  return glyphSrc;
+}
 
 function loadGoogleMaps(apiKey: string) {
   if (configuredApiKey && configuredApiKey !== apiKey) {
@@ -289,20 +305,22 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       clearMarkerEntries(reportMarkersRef.current);
       reportMarkersRef.current = visibleReports.map((report) => {
         const selected = report.id === selectedReportId;
+        const metadata = getIncidentMetadata(report.incident_type);
         const element = document.createElement('button');
         element.type = 'button';
         element.className = 'incident-report-marker';
         element.dataset.selected = selected ? 'true' : 'false';
         element.setAttribute(
           'aria-label',
-          `${getIncidentLabel(report.incident_type)} arızası: ${report.description}`,
+          `${metadata.label} arızası: ${report.description}`,
         );
 
         const pin = new markerLibrary.PinElement({
-          background: getIncidentColor(report.incident_type),
+          background: metadata.color,
           borderColor: '#ffffff',
+          glyphSrc: getIncidentGlyphSrc(metadata.icon),
           glyphColor: '#ffffff',
-          scale: selected ? 1.15 : 0.95,
+          scale: 0.95,
         });
         element.append(pin);
 
@@ -315,7 +333,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         const marker = new markerLibrary.AdvancedMarkerElement({
           map,
           position: { lat: report.latitude, lng: report.longitude },
-          title: `${getIncidentLabel(report.incident_type)} arızası`,
+          title: `${metadata.label} arızası`,
           content: element,
           zIndex: selected ? 2 : 1,
         });

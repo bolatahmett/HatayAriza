@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { IncidentFilters } from '@/components/incident-map/incident-filters';
 import { MapControls } from '@/components/incident-map/map-controls';
@@ -22,10 +23,58 @@ const report: Report = {
   device_id: 'demo',
 };
 
+function SearchHarness({ initialExpanded = false }) {
+  const [expanded, setExpanded] = useState(initialExpanded);
+  return (
+    <MapHeader
+      demoMode={false}
+      expanded={expanded}
+      onExpandedChange={setExpanded}
+      onSearchChange={vi.fn()}
+      onSearchSubmit={vi.fn()}
+      searchError={null}
+      searching={false}
+      searchValue=""
+    />
+  );
+}
+
+function ReportDetailHarness({
+  onExpandedChange,
+  onFocusReport,
+}: {
+  onExpandedChange: (expanded: boolean) => void;
+  onFocusReport: (report: Report) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  function handleExpandedChange(nextExpanded: boolean) {
+    onExpandedChange(nextExpanded);
+    setExpanded(nextExpanded);
+  }
+
+  return (
+    <ReportPreviewSheet
+      canDelete={false}
+      confirmed={false}
+      confirmState="idle"
+      expanded={expanded}
+      onDelete={vi.fn()}
+      onExpandedChange={handleExpandedChange}
+      onFocusReport={onFocusReport}
+      onReport={vi.fn()}
+      onToggleConfirmation={vi.fn()}
+      report={report}
+    />
+  );
+}
+
 describe('citizen map chrome', () => {
   it('renders the Turkish header and search affordance', () => {
     render(
       <MapHeader
+        expanded
+        onExpandedChange={vi.fn()}
         searchValue=""
         searching={false}
         searchError={null}
@@ -42,6 +91,24 @@ describe('citizen map chrome', () => {
     expect(
       screen.getByPlaceholderText('Adres veya mahalle ara'),
     ).toBeVisible();
+  });
+
+  it('opens and closes the controlled search panel accessibly', async () => {
+    const user = userEvent.setup();
+    render(<SearchHarness />);
+    const trigger = screen.getByRole('button', { name: 'Adres ara' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveAttribute('aria-controls', 'map-search-panel');
+
+    await user.click(trigger);
+    expect(screen.getByPlaceholderText('Adres veya mahalle ara')).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Aramayı kapat' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Aramayı kapat' }));
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toHaveFocus();
   });
 
   it('uses pressable Turkish category filters', async () => {
@@ -75,6 +142,9 @@ describe('citizen map chrome', () => {
     const user = userEvent.setup();
     render(
       <ReportPreviewSheet
+        expanded={false}
+        onExpandedChange={vi.fn()}
+        onFocusReport={vi.fn()}
         report={report}
         onReport={onReport}
         onToggleConfirmation={vi.fn()}
@@ -94,15 +164,71 @@ describe('citizen map chrome', () => {
     expect(onReport).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps reporting available in a collapsed detail and focuses an expanded report', async () => {
+    const onExpandedChange = vi.fn();
+    const onFocusReport = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ReportDetailHarness
+        onExpandedChange={onExpandedChange}
+        onFocusReport={onFocusReport}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Arıza Bildir' })).toBeVisible();
+    expect(screen.getByText('Yol')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Arıza detayını aç' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(report.description)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Arıza detayını aç' }));
+    expect(onExpandedChange).toHaveBeenNthCalledWith(1, true);
+    expect(screen.getByText(report.description)).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Arıza detayını kapat' }),
+    ).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Haritada göster' }));
+    expect(onFocusReport).toHaveBeenCalledWith(report);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Arıza detayını kapat' }),
+    );
+    expect(onExpandedChange).toHaveBeenNthCalledWith(2, false);
+    expect(
+      screen.getByRole('button', { name: 'Arıza detayını aç' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(report.description)).not.toBeInTheDocument();
+  });
+
   it('uses status and alert semantics according to urgency', () => {
     const { rerender } = render(
-      <StatusNotice notice={{ tone: 'success', message: 'Kaydedildi.' }} />,
+      <StatusNotice
+        notice={{ tone: 'success', message: 'Kaydedildi.' }}
+        onDismiss={vi.fn()}
+      />,
     );
     expect(screen.getByRole('status')).toHaveTextContent('Kaydedildi.');
 
     rerender(
-      <StatusNotice notice={{ tone: 'error', message: 'Tekrar deneyin.' }} />,
+      <StatusNotice
+        notice={{ tone: 'error', message: 'Tekrar deneyin.' }}
+        onDismiss={vi.fn()}
+      />,
     );
     expect(screen.getByRole('alert')).toHaveTextContent('Tekrar deneyin.');
+  });
+
+  it('dismisses the current status notice', async () => {
+    const onDismiss = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <StatusNotice
+        notice={{ tone: 'success', message: 'Kaydedildi.' }}
+        onDismiss={onDismiss}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi kapat' }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

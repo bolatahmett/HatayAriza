@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Info,
   TriangleAlert,
+  X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -13,6 +14,7 @@ export type StatusNoticeValue = {
 
 type StatusNoticeProps = {
   notice: StatusNoticeValue | null;
+  onDismiss: () => void;
 };
 
 const toneStyles = {
@@ -29,7 +31,7 @@ const icons = {
   error: AlertCircle,
 };
 
-export function StatusNotice({ notice }: StatusNoticeProps) {
+export function StatusNotice({ notice, onDismiss }: StatusNoticeProps) {
   if (!notice) return null;
   const Icon = icons[notice.tone];
 
@@ -43,7 +45,15 @@ export function StatusNotice({ notice }: StatusNoticeProps) {
       role={notice.tone === 'error' ? 'alert' : 'status'}
     >
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      <span>{notice.message}</span>
+      <span className="min-w-0 flex-1">{notice.message}</span>
+      <button
+        aria-label="Bildirimi kapat"
+        className="-m-2 grid size-11 shrink-0 place-items-center rounded-xl transition hover:bg-black/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current"
+        onClick={onDismiss}
+        type="button"
+      >
+        <X aria-hidden="true" className="size-4" />
+      </button>
     </div>
   );
 }

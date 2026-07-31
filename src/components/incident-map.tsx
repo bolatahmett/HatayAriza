@@ -38,9 +38,12 @@ import { supabase } from '@/lib/supabase';
 import type { IncidentFilter, Report } from '@/types/report';
 
 const HATAY_CENTER: MapPoint = { lng: 36.2, lat: 36.2 };
+const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
+const REPORT_FOCUS_ZOOM = 16;
 
 export function IncidentMap() {
   const mapRef = useRef<MapCanvasHandle | null>(null);
+  const searchPreferenceSetRef = useRef(false);
   const [deviceId] = useState(getDeviceId);
   const [reports, setReports] = useState<Report[]>([]);
   const [confirmedReportIds, setConfirmedReportIds] = useState<string[]>(() =>
@@ -73,6 +76,9 @@ export function IncidentMap() {
     string | null
   >(null);
   const [deleting, setDeleting] = useState(false);
+  const [desktopLayout, setDesktopLayout] = useState(false);
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [detailExpanded, setDetailExpanded] = useState(false);
   const demoMode = !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
   const selectedReport = useMemo(
@@ -82,6 +88,18 @@ export function IncidentMap() {
       null,
     [reports, selectedReportId],
   );
+
+  useEffect(() => {
+    const media = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const syncLayout = () => setDesktopLayout(media.matches);
+    // matchMedia is an external browser source whose initial value is only
+    // available after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDesktopLayout(media.matches);
+    if (!searchPreferenceSetRef.current) setSearchExpanded(media.matches);
+    media.addEventListener('change', syncLayout);
+    return () => media.removeEventListener('change', syncLayout);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -168,10 +186,27 @@ export function IncidentMap() {
     setConfirmState('idle');
     const report = reports.find((item) => item.id === reportId);
     if (report) {
-      const location = { lng: report.longitude, lat: report.latitude };
-      setCenter(location);
-      mapRef.current?.flyTo(location, 15);
+      setDetailExpanded(true);
+      focusReport(report, 15);
     }
+  }
+
+  function changeSearchExpanded(expanded: boolean) {
+    searchPreferenceSetRef.current = true;
+    setSearchExpanded(expanded);
+  }
+
+  function focusReport(report: Report, zoom = REPORT_FOCUS_ZOOM) {
+    if (
+      !Number.isFinite(report.longitude) ||
+      !Number.isFinite(report.latitude)
+    ) {
+      setNotice({ tone: 'error', message: 'Arızanın harita konumu geçersiz.' });
+      return;
+    }
+    const location = { lng: report.longitude, lat: report.latitude };
+    setCenter(location);
+    mapRef.current?.flyTo(location, zoom);
   }
 
   async function submitReport(draft: ReportDraft) {
@@ -277,6 +312,7 @@ export function IncidentMap() {
         current.filter((id) => id !== reportPendingDeletion),
       );
       setSelectedReportId(nextReports[0]?.id ?? null);
+      setDetailExpanded(false);
       setReportPendingDeletion(null);
       setNotice({ tone: 'success', message: 'Bildiriminiz silindi.' });
     } catch (error) {
@@ -354,6 +390,7 @@ export function IncidentMap() {
     setCenter(nextCenter);
     setSearchValue(result.placeName);
     setSearchResults([]);
+    if (!desktopLayout) setSearchExpanded(false);
     mapRef.current?.flyTo(nextCenter, 15);
   }
 
@@ -376,6 +413,8 @@ export function IncidentMap() {
         <div className="pointer-events-auto w-full md:max-w-[27rem]">
           <MapHeader
             demoMode={demoMode}
+            expanded={searchExpanded}
+            onExpandedChange={changeSearchExpanded}
             onSearchChange={(value) => {
               setSearchValue(value);
               setSearchError(null);
@@ -387,7 +426,7 @@ export function IncidentMap() {
             searchValue={searchValue}
           />
 
-          {searchResults.length > 0 ? (
+          {searchExpanded && searchResults.length > 0 ? (
             <div className="mt-2 overflow-hidden rounded-2xl border border-ink/10 bg-paper shadow-civic">
               {searchResults.map((result) => (
                 <button
@@ -418,7 +457,7 @@ export function IncidentMap() {
         </div>
 
         <div className="pointer-events-auto mt-2 md:max-w-[27rem]">
-          <StatusNotice notice={notice} />
+          <StatusNotice notice={notice} onDismiss={() => setNotice(null)} />
         </div>
       </div>
 
@@ -433,7 +472,10 @@ export function IncidentMap() {
               ? confirmedReportIds.includes(selectedReport.id)
               : false
           }
+          expanded={detailExpanded}
           onDelete={setReportPendingDeletion}
+          onExpandedChange={setDetailExpanded}
+          onFocusReport={(report) => focusReport(report)}
           onToggleConfirmation={(reportId) =>
             void toggleSelectedReportConfirmation(reportId)
           }
