@@ -1,0 +1,247 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IncidentMap } from '@/components/incident-map';
+import type { Report } from '@/types/report';
+
+const mocks = vi.hoisted(() => ({
+  fetchReports: vi.fn(),
+  createReport: vi.fn(),
+  confirmReport: vi.fn(),
+  unconfirmReport: vi.fn(),
+  deleteReport: vi.fn(),
+  getConfirmedReportIds: vi.fn(),
+  getOwnedReportIds: vi.fn(),
+  uploadReportPhoto: vi.fn(),
+}));
+
+vi.mock('@/lib/reports', () => ({
+  fetchReports: mocks.fetchReports,
+  createReport: mocks.createReport,
+  confirmReport: mocks.confirmReport,
+  unconfirmReport: mocks.unconfirmReport,
+  deleteReport: mocks.deleteReport,
+  getConfirmedReportIds: mocks.getConfirmedReportIds,
+  getOwnedReportIds: mocks.getOwnedReportIds,
+  ReportActionError: class ReportActionError extends Error {
+    constructor(
+      public code: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
+}));
+
+vi.mock('@/lib/storage', () => ({
+  uploadReportPhoto: mocks.uploadReportPhoto,
+}));
+
+vi.mock('@/components/incident-map/map-canvas', () => ({
+  MapCanvas: ({
+    onLocationSelect,
+    onReportSelect,
+  }: {
+    onLocationSelect: (point: { lng: number; lat: number }) => void;
+    onReportSelect: (id: string) => void;
+  }) => (
+    <div aria-label="Test haritası">
+      <button
+        onClick={() => onLocationSelect({ lng: 36.2, lat: 36.2 })}
+        type="button"
+      >
+        Haritada konum seç
+      </button>
+      <button onClick={() => onReportSelect('demo-road-1')} type="button">
+        Yol arızasını seç
+      </button>
+    </div>
+  ),
+}));
+
+const seedReport: Report = {
+  id: 'demo-road-1',
+  latitude: 36.2,
+  longitude: 36.2,
+  incident_type: 'Road',
+  description: 'Ana caddede derin bir çukur bulunuyor.',
+  photo_url: null,
+  status: 'OPEN',
+  confirmation_count: 2,
+  created_at: '2026-07-30T09:00:00.000Z',
+  updated_at: '2026-07-30T09:00:00.000Z',
+  device_id: 'demo',
+};
+
+describe('IncidentMap citizen reporting flow', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mocks.fetchReports.mockReset().mockResolvedValue([seedReport]);
+    mocks.createReport.mockReset();
+    mocks.confirmReport.mockReset();
+    mocks.unconfirmReport.mockReset();
+    mocks.deleteReport.mockReset();
+    mocks.getConfirmedReportIds.mockReset().mockReturnValue([]);
+    mocks.getOwnedReportIds.mockReset().mockReturnValue([]);
+    mocks.uploadReportPhoto.mockReset();
+  });
+
+  it('starts a two-stage report and announces successful submission', async () => {
+    const created: Report = {
+      ...seedReport,
+      id: 'created-road',
+      description: 'Köprü girişinde derin bir çukur var.',
+      confirmation_count: 0,
+    };
+    mocks.createReport.mockResolvedValue(created);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    expect(await screen.findByText('HatayArıza')).toBeVisible();
+    expect(
+      screen.getAllByRole('button', { name: 'Arıza Bildir' }),
+    ).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: 'Arıza Bildir' }));
+    expect(
+      screen.getByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    expect(
+      screen.getByRole('dialog', { name: 'Arıza detayları' }),
+    ).toBeVisible();
+
+    await user.type(
+      screen.getByLabelText('Açıklama'),
+      'Köprü girişinde derin bir çukur var.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Arıza detayları' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Bildiriminiz alındı.',
+    );
+  });
+
+  it('keeps form values and surfaces a failed submission', async () => {
+    mocks.createReport.mockRejectedValue(new Error('offline'));
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await screen.findByText('HatayArıza');
+    await user.click(screen.getByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    await user.type(
+      screen.getByLabelText('Açıklama'),
+      'Mahalle girişinde su borusu patladı.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bildirim gönderilemedi. Lütfen tekrar deneyin.',
+    );
+    expect(screen.getByLabelText('Açıklama')).toHaveValue(
+      'Mahalle girişinde su borusu patladı.',
+    );
+  });
+
+  it('maps duplicate confirmations to clear Turkish feedback', async () => {
+    mocks.confirmReport.mockRejectedValue(
+      Object.assign(new Error('duplicate'), { code: 'ALREADY_CONFIRMED' }),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await screen.findByText(seedReport.description);
+    await user.click(
+      screen.getByRole('button', { name: 'Bu arıza devam ediyor' }),
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bu bildirimi daha önce doğruladınız.',
+    );
+  });
+
+  it('requests geolocation only after the citizen asks for it', async () => {
+    const getCurrentPosition = vi.fn();
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: { getCurrentPosition },
+    });
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await screen.findByText('HatayArıza');
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Konumumu bul' }));
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a citizen undo a successful confirmation', async () => {
+    mocks.confirmReport.mockResolvedValue({
+      ...seedReport,
+      confirmation_count: 3,
+    });
+    mocks.unconfirmReport.mockResolvedValue(seedReport);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await screen.findByText(seedReport.description);
+    await user.click(
+      screen.getByRole('button', { name: 'Bu arıza devam ediyor' }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Doğrulamayı geri al' }),
+    );
+
+    expect(mocks.unconfirmReport).toHaveBeenCalledWith(
+      seedReport.id,
+      expect.any(String),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Doğrulama geri alındı.',
+    );
+  });
+
+  it('lets a citizen delete a report created on this device', async () => {
+    const created: Report = {
+      ...seedReport,
+      id: 'created-owned',
+      description: 'Köprü girişinde yeni bir yol çukuru var.',
+      confirmation_count: 0,
+    };
+    mocks.createReport.mockResolvedValue(created);
+    mocks.deleteReport.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await screen.findByText('HatayArıza');
+    await user.click(screen.getByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    await user.type(
+      screen.getByLabelText('Açıklama'),
+      created.description,
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+    await screen.findByText(created.description);
+
+    await user.click(screen.getByRole('button', { name: 'Kaydı sil' }));
+    expect(
+      screen.getByRole('dialog', { name: 'Bildirimi sil' }),
+    ).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Evet, kaydı sil' }));
+
+    expect(mocks.deleteReport).toHaveBeenCalledWith(
+      created.id,
+      expect.any(String),
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Bildiriminiz silindi.',
+    );
+  });
+});

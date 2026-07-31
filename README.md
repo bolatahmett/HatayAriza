@@ -1,0 +1,66 @@
+# HatayAriza
+
+HatayAriza is a mobile-first community incident map for reporting infrastructure issues in Hatay. Citizens can drop reports on an interactive map, confirm problems, and see updates in real time.
+
+## Features
+
+- Interactive map centered on Hatay
+- Browser geolocation and current position marker
+- Report creation with incident type, description, and optional photo
+- Marker colors by incident type
+- Confirmation flow with anonymous device-based protection
+- Basic rate limiting and validation
+- Realtime updates via Supabase
+- PWA metadata and installable shell
+
+## Tech Stack
+
+- Next.js 15 App Router
+- TypeScript
+- TailwindCSS
+- MapLibre GL JS with hosted CARTO/OpenStreetMap tiles
+- Supabase
+
+## Environment Variables
+
+Create a .env.local file with:
+
+```env
+NEXT_PUBLIC_SUPABASE_URL=your-supabase-url
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
+```
+
+The map does not require an API key. A Mapbox token is optional and is used
+only for full address search; without it, the app uses its built-in sample
+locations.
+
+## Supabase Setup
+
+1. Create a Supabase project.
+2. Create a table named reports with the following columns:
+   - id uuid primary key default gen_random_uuid()
+   - latitude double precision not null
+   - longitude double precision not null
+   - incident_type text not null
+   - description text not null
+   - photo_url text
+   - status text default 'OPEN'
+   - confirmation_count integer default 0
+   - created_at timestamptz default now()
+   - updated_at timestamptz default now()
+   - device_id text not null
+3. Enable Row Level Security and allow anonymous inserts/selects.
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+```
+
+## Deployment on Vercel
+
+1. Push the project to GitHub.
+2. Import the repository in Vercel.
+3. Add the environment variables above.
+4. Deploy.

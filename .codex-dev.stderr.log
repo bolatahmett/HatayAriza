@@ -1,0 +1,14 @@
+npm warn Unknown user config "email". This will stop working in the next major version of npm.
+[browser] The final argument passed to useEffect changed size between renders. The order and size of this array must remain constant.
+
+Previous: []
+Incoming: [] 
+    at MapCanvas (src/components/incident-map/map-canvas.tsx:94:14)
+    at Set.forEach (<anonymous>)
+  92 |     );
+  93 |
+> 94 |     useEffect(() => {
+     |              ^
+  95 |       if (!containerRef.current) return;
+  96 |
+  97 |       const map = new maplibregl.Map({ (src/components/incident-map/map-canvas.tsx:94:14)

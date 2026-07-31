@@ -1,0 +1,5 @@
+- [x] Verify that the copilot-instructions.md file in the .github directory is created.
+- [x] Scaffold the project.
+- [x] Customize the project for the HatayAriza MVP.
+- [x] Compile the project.
+- [x] Ensure documentation is present.
