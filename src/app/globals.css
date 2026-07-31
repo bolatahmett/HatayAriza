@@ -45,11 +45,37 @@ button,
   border: 0;
   background: transparent;
   padding: 0;
+  position: relative;
   cursor: pointer;
   filter: drop-shadow(0 4px 5px rgb(16 33 59 / 0.28));
   transform: scale(0.95);
   transform-origin: 50% 100%;
   transition: filter 160ms ease, transform 160ms ease;
+}
+
+.incident-report-marker__label {
+  position: absolute;
+  bottom: calc(100% + 0.15rem);
+  left: 50%;
+  width: max-content;
+  max-width: 8.5rem;
+  transform: translateX(-50%);
+  border: 1px solid rgb(255 255 255 / 0.9);
+  border-radius: 9999px;
+  background: rgb(16 33 59 / 0.9);
+  box-shadow: 0 3px 9px rgb(16 33 59 / 0.2);
+  color: white;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+  padding: 0.28rem 0.48rem;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.incident-map-popup {
+  width: min(18rem, 72vw);
+  padding: 0.25rem 0.125rem 0.125rem;
 }
 
 .incident-report-marker:hover,
@@ -77,6 +103,17 @@ button,
   border-radius: 9999px;
   background: var(--terracotta);
   box-shadow: 0 6px 14px rgb(16 33 59 / 0.32);
+}
+
+@media (max-width: 480px) {
+  .incident-report-marker__label {
+    font-size: 0.61rem;
+    padding: 0.24rem 0.4rem;
+  }
+
+  .incident-map-popup {
+    width: min(17rem, 74vw);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

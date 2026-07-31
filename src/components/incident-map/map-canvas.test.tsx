@@ -9,6 +9,9 @@ import type { Report } from '@/types/report';
 
 const googleState = vi.hoisted(() => ({
   geocode: vi.fn(),
+  infoWindowClose: null as null | (() => void),
+  infoWindowContent: null as HTMLElement | null,
+  infoWindowOpen: vi.fn(),
   importLibraryCalls: [] as string[],
   mapClick: null as null | ((event: {
     latLng: { lat: () => number; lng: () => number };
@@ -75,6 +78,29 @@ vi.mock('@googlemaps/js-api-loader', () => {
     }
   }
 
+  class MockInfoWindow {
+    private content: HTMLElement | null;
+
+    constructor(options: { content?: HTMLElement } = {}) {
+      this.content = options.content ?? null;
+      googleState.infoWindowContent = this.content;
+    }
+
+    addListener(event: string, handler: () => void) {
+      if (event === 'closeclick') googleState.infoWindowClose = handler;
+      return { remove: vi.fn() };
+    }
+
+    close() {
+      this.content?.remove();
+    }
+
+    open(options: { anchor?: unknown; map?: MockMap }) {
+      googleState.infoWindowOpen(options);
+      if (this.content) googleState.mapContainer?.append(this.content);
+    }
+  }
+
   class MockAdvancedMarkerElement {
     private content: HTMLElement | null;
 
@@ -97,7 +123,7 @@ vi.mock('@googlemaps/js-api-loader', () => {
     setOptions: googleState.setOptions,
     importLibrary: vi.fn(async (library: string) => {
       googleState.importLibraryCalls.push(library);
-      if (library === 'maps') return { Map: MockMap };
+      if (library === 'maps') return { InfoWindow: MockInfoWindow, Map: MockMap };
       if (library === 'marker') {
         return {
           AdvancedMarkerElement: MockAdvancedMarkerElement,
@@ -126,6 +152,11 @@ const baseProps = {
   selectedReportId: null,
   onLocationSelect: vi.fn(),
   onReportSelect: vi.fn(),
+  onDeleteReport: vi.fn(),
+  onToggleConfirmation: vi.fn(),
+  confirmedReportIds: [],
+  ownedReportIds: [],
+  confirmState: 'idle' as const,
   onMapReady: vi.fn(),
   googleMapsApiKey: 'test-google-key',
 };
@@ -134,6 +165,9 @@ describe('Google MapCanvas bridge', () => {
   beforeEach(() => {
     googleState.importLibraryCalls = [];
     googleState.geocode.mockReset().mockResolvedValue({ results: [] });
+    googleState.infoWindowClose = null;
+    googleState.infoWindowContent = null;
+    googleState.infoWindowOpen.mockReset();
     googleState.mapClick = null;
     googleState.mapContainer = null;
     googleState.mapOptions = null;
@@ -143,6 +177,8 @@ describe('Google MapCanvas bridge', () => {
     googleState.setZoom.mockReset();
     baseProps.onLocationSelect.mockReset();
     baseProps.onReportSelect.mockReset();
+    baseProps.onDeleteReport.mockReset();
+    baseProps.onToggleConfirmation.mockReset();
     baseProps.onMapReady.mockReset();
   });
 
@@ -288,7 +324,7 @@ describe('Google MapCanvas bridge', () => {
     );
 
     const marker = await screen.findByRole('button', {
-      name: 'Su arızası: Su basıncı düşük.',
+      name: /^Su arızası: Su basıncı düşük\./,
     });
     fireEvent.click(marker);
 
@@ -312,7 +348,7 @@ describe('Google MapCanvas bridge', () => {
     const { rerender } = render(<MapCanvas {...props} />);
 
     const marker = await screen.findByRole('button', {
-      name: 'Su arızası: Su basıncı düşük.',
+      name: /^Su arızası: Su basıncı düşük\./,
     });
     const glyphImage = marker.querySelector('img');
     expect(glyphImage).not.toBeNull();
@@ -327,10 +363,98 @@ describe('Google MapCanvas bridge', () => {
     await waitFor(() =>
       expect(
         screen.getByRole('button', {
-          name: 'Su arızası: Su basıncı düşük.',
+          name: /^Su arızası: Su basıncı düşük\./,
         }),
       ).toHaveAttribute('data-selected', 'true'),
     );
+  });
+
+  it('shows confirmation count and active duration on open markers only', async () => {
+    const openReport: Report = {
+      id: 'water-open',
+      latitude: 36.2067,
+      longitude: 36.2027,
+      incident_type: 'Water',
+      description: 'Su basıncı düşük.',
+      photo_url: null,
+      status: 'OPEN',
+      confirmation_count: 3,
+      created_at: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    const resolvedReport: Report = {
+      ...openReport,
+      id: 'water-resolved',
+      description: 'Çözülmüş su arızası.',
+      status: 'RESOLVED',
+    };
+
+    render(
+      <MapCanvas
+        {...baseProps}
+        reports={[openReport, resolvedReport]}
+        selectingLocation={false}
+      />,
+    );
+
+    const marker = await screen.findByRole('button', {
+      name: 'Su arızası: Su basıncı düşük. 3 doğrulama, 5 sa aktif.',
+    });
+    expect(marker).toHaveTextContent('✓ 3');
+    expect(marker).toHaveTextContent('5 sa');
+    expect(
+      screen.queryByRole('button', { name: /Çözülmüş su arızası/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('opens selected incident details and actions in a Google Maps popup', async () => {
+    const onDeleteReport = vi.fn();
+    const onReportSelect = vi.fn();
+    const onToggleConfirmation = vi.fn();
+    const report: Report = {
+      id: 'water-popup',
+      latitude: 36.2067,
+      longitude: 36.2027,
+      incident_type: 'Water',
+      description: 'Park girişinde su borusu patladı.',
+      photo_url: null,
+      status: 'OPEN',
+      confirmation_count: 3,
+      created_at: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
+      updated_at: new Date().toISOString(),
+      device_id: 'owned',
+    };
+
+    render(
+      <MapCanvas
+        {...baseProps}
+        onDeleteReport={onDeleteReport}
+        onReportSelect={onReportSelect}
+        onToggleConfirmation={onToggleConfirmation}
+        ownedReportIds={[report.id]}
+        reports={[report]}
+        selectedReportId={report.id}
+        selectingLocation={false}
+      />,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Su arızası' })).toBeVisible();
+    expect(screen.getByText(report.description)).toBeVisible();
+    expect(screen.getByText('Açık')).toBeVisible();
+    expect(screen.getByText('5 sa aktif')).toBeVisible();
+    expect(screen.getByText('3 kişi doğruladı')).toBeVisible();
+    expect(googleState.infoWindowOpen).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Bu arıza devam ediyor' }),
+    );
+    expect(onToggleConfirmation).toHaveBeenCalledWith(report.id);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Kaydı sil' }));
+    expect(onDeleteReport).toHaveBeenCalledWith(report.id);
+
+    act(() => googleState.infoWindowClose?.());
+    expect(onReportSelect).toHaveBeenLastCalledWith(null);
   });
 
   it('shows the setup error when Google rejects authentication', async () => {
@@ -368,7 +492,9 @@ describe('Google MapCanvas bridge', () => {
       selectingLocation: false,
     };
     const { rerender } = render(<MapCanvas {...props} />);
-    await screen.findByRole('button', { name: 'Yol arızası: Yolda çukur var.' });
+    await screen.findByRole('button', {
+      name: /^Yol arızası: Yolda çukur var\./,
+    });
 
     rerender(<MapCanvas {...props} googleMapsMapId="map-two" />);
 
@@ -379,7 +505,7 @@ describe('Google MapCanvas bridge', () => {
     );
     expect(
       await screen.findByRole('button', {
-        name: 'Yol arızası: Yolda çukur var.',
+        name: /^Yol arızası: Yolda çukur var\./,
       }),
     ).toBeInTheDocument();
   });

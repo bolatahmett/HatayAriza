@@ -1,6 +1,7 @@
 'use client';
 
 import { importLibrary, setOptions } from '@googlemaps/js-api-loader';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   forwardRef,
@@ -11,7 +12,8 @@ import {
   useState,
 } from 'react';
 import { getIncidentMetadata } from '@/lib/incident-metadata';
-import { filterReports } from '@/lib/report-view';
+import { IncidentPopup } from '@/components/incident-map/incident-popup';
+import { filterReports, formatActiveDuration } from '@/lib/report-view';
 import type { IncidentFilter, Report } from '@/types/report';
 
 export type MapPoint = { lng: number; lat: number };
@@ -34,7 +36,12 @@ type MapCanvasProps = {
   selectedLocation: MapPoint | null;
   selectedReportId: string | null;
   onLocationSelect: (location: MapPoint) => void;
-  onReportSelect: (reportId: string) => void;
+  onReportSelect: (reportId: string | null) => void;
+  onToggleConfirmation: (reportId: string) => void;
+  onDeleteReport: (reportId: string) => void;
+  confirmState: 'idle' | 'loading' | 'success' | 'error';
+  confirmedReportIds: string[];
+  ownedReportIds: string[];
   onMapReady?: () => void;
   googleMapsApiKey?: string;
   googleMapsMapId?: string;
@@ -49,6 +56,7 @@ type MarkerEntry = {
   element: HTMLElement;
   handleClick: (event: Event) => void;
   marker: google.maps.marker.AdvancedMarkerElement;
+  reportId: string;
 };
 
 type GoogleAuthWindow = Window & {
@@ -127,6 +135,11 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       selectedReportId,
       onLocationSelect,
       onReportSelect,
+      onToggleConfirmation,
+      onDeleteReport,
+      confirmState,
+      confirmedReportIds,
+      ownedReportIds,
       onMapReady,
       googleMapsApiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? '',
       googleMapsMapId = process.env.NEXT_PUBLIC_GOOGLE_MAP_ID ?? 'DEMO_MAP_ID',
@@ -135,6 +148,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<google.maps.Map | null>(null);
+    const mapsLibraryRef = useRef<google.maps.MapsLibrary | null>(null);
     const markerLibraryRef = useRef<google.maps.MarkerLibrary | null>(null);
     const geocoderRef = useRef<google.maps.Geocoder | null>(null);
     const selectedMarkerRef =
@@ -143,12 +157,14 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
     const selectingRef = useRef(selectingLocation);
     const locationSelectRef = useRef(onLocationSelect);
     const reportSelectRef = useRef(onReportSelect);
+    const toggleConfirmationRef = useRef(onToggleConfirmation);
+    const deleteReportRef = useRef(onDeleteReport);
     const readyRef = useRef(onMapReady);
     const initialCenterRef = useRef(center);
     const [readyMap, setReadyMap] = useState<google.maps.Map | null>(null);
     const [loadError, setLoadError] = useState(false);
     const visibleReports = useMemo(
-      () => filterReports(reports, filter),
+      () => filterReports(reports, filter).filter((report) => report.status === 'OPEN'),
       [reports, filter],
     );
 
@@ -156,8 +172,17 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       selectingRef.current = selectingLocation;
       locationSelectRef.current = onLocationSelect;
       reportSelectRef.current = onReportSelect;
+      toggleConfirmationRef.current = onToggleConfirmation;
+      deleteReportRef.current = onDeleteReport;
       readyRef.current = onMapReady;
-    }, [onLocationSelect, onMapReady, onReportSelect, selectingLocation]);
+    }, [
+      onDeleteReport,
+      onLocationSelect,
+      onMapReady,
+      onReportSelect,
+      onToggleConfirmation,
+      selectingLocation,
+    ]);
 
     useImperativeHandle(
       forwardedRef,
@@ -245,6 +270,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           });
           createdMap = map;
           mapRef.current = map;
+          mapsLibraryRef.current = maps;
           markerLibraryRef.current = marker;
           setLoadError(false);
           setReadyMap(map);
@@ -252,11 +278,14 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           clickListener = map.addListener(
             'click',
             (event: google.maps.MapMouseEvent) => {
-              if (!selectingRef.current || !event.latLng) return;
-              locationSelectRef.current({
-                lng: event.latLng.lng(),
-                lat: event.latLng.lat(),
-              });
+              if (selectingRef.current && event.latLng) {
+                locationSelectRef.current({
+                  lng: event.latLng.lng(),
+                  lat: event.latLng.lat(),
+                });
+                return;
+              }
+              reportSelectRef.current(null);
             },
           );
 
@@ -288,6 +317,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         }
         selectedMarkerRef.current = null;
         mapRef.current = null;
+        mapsLibraryRef.current = null;
         markerLibraryRef.current = null;
         geocoderRef.current = null;
         setReadyMap((currentMap) =>
@@ -312,7 +342,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         element.dataset.selected = selected ? 'true' : 'false';
         element.setAttribute(
           'aria-label',
-          `${metadata.label} arızası: ${report.description}`,
+          `${metadata.label} arızası: ${report.description} ${report.confirmation_count} doğrulama, ${formatActiveDuration(report.created_at)} aktif.`,
         );
 
         const pin = new markerLibrary.PinElement({
@@ -322,7 +352,11 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           glyphColor: '#ffffff',
           scale: 0.95,
         });
-        element.append(pin);
+        const label = document.createElement('span');
+        label.className = 'incident-report-marker__label';
+        label.setAttribute('aria-hidden', 'true');
+        label.textContent = `✓ ${report.confirmation_count} · ${formatActiveDuration(report.created_at)}`;
+        element.append(pin, label);
 
         const handleClick = (event: Event) => {
           event.stopPropagation();
@@ -337,7 +371,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           content: element,
           zIndex: selected ? 2 : 1,
         });
-        return { element, handleClick, marker };
+        return { element, handleClick, marker, reportId: report.id };
       });
 
       return () => {
@@ -345,6 +379,55 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         reportMarkersRef.current = [];
       };
     }, [readyMap, selectedReportId, visibleReports]);
+
+    useEffect(() => {
+      const map = readyMap;
+      const mapsLibrary = mapsLibraryRef.current;
+      const report = visibleReports.find(
+        (item) => item.id === selectedReportId,
+      );
+      const markerEntry = reportMarkersRef.current.find(
+        (entry) => entry.reportId === selectedReportId,
+      );
+      if (!map || !mapsLibrary || !report || !markerEntry) return;
+
+      const content = document.createElement('div');
+      const popupRoot = createRoot(content);
+      popupRoot.render(
+        <IncidentPopup
+          canDelete={ownedReportIds.includes(report.id)}
+          confirmed={confirmedReportIds.includes(report.id)}
+          confirmState={confirmState}
+          onDelete={(reportId) => deleteReportRef.current(reportId)}
+          onToggleConfirmation={(reportId) =>
+            toggleConfirmationRef.current(reportId)
+          }
+          report={report}
+        />,
+      );
+
+      const infoWindow = new mapsLibrary.InfoWindow({
+        ariaLabel: `${getIncidentMetadata(report.incident_type).label} arızası`,
+        content,
+      });
+      const closeListener = infoWindow.addListener('closeclick', () => {
+        reportSelectRef.current(null);
+      });
+      infoWindow.open({ anchor: markerEntry.marker, map });
+
+      return () => {
+        closeListener.remove();
+        infoWindow.close();
+        popupRoot.unmount();
+      };
+    }, [
+      confirmState,
+      confirmedReportIds,
+      ownedReportIds,
+      readyMap,
+      selectedReportId,
+      visibleReports,
+    ]);
 
     useEffect(() => {
       if (!containerRef.current) return;
