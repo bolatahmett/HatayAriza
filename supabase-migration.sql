@@ -14,22 +14,30 @@ create table if not exists public.reports (
   device_id text not null
 );
 
+alter table public.reports
+  add column if not exists user_id uuid references auth.users(id) on delete set null;
+alter table public.reports alter column user_id set default auth.uid();
+alter table public.reports alter column device_id drop not null;
+
 alter table public.reports enable row level security;
 
 drop policy if exists "Allow public reads" on public.reports;
 drop policy if exists "Allow public inserts" on public.reports;
 drop policy if exists "Allow public updates" on public.reports;
+drop policy if exists "Authenticated users create own reports" on public.reports;
 
 create policy "Allow public reads"
   on public.reports
   for select
   using (true);
 
-create policy "Allow public inserts"
+create policy "Authenticated users create own reports"
   on public.reports
   for insert
+  to authenticated
   with check (
-    status = 'OPEN'
+    user_id = (select auth.uid())
+    and status = 'OPEN'
     and confirmation_count = 0
     and char_length(description) between 10 and 1000
   );
@@ -45,39 +53,126 @@ create table if not exists public.report_confirmations (
   unique (report_id, device_token)
 );
 
+alter table public.report_confirmations
+  add column if not exists user_id uuid references auth.users(id) on delete cascade;
+alter table public.report_confirmations alter column device_token drop not null;
+
+create unique index if not exists report_confirmations_report_user_idx
+  on public.report_confirmations (report_id, user_id)
+  where user_id is not null;
+create index if not exists report_confirmations_user_created_idx
+  on public.report_confirmations (user_id, created_at)
+  where user_id is not null;
+
 create index if not exists report_confirmations_device_created_idx
   on public.report_confirmations (device_token, created_at);
 
 alter table public.report_confirmations enable row level security;
 
-create or replace function public.confirm_report(
-  p_report_id uuid,
-  p_device_token text
-)
-returns setof public.reports
+revoke insert, update, delete on public.reports from anon, authenticated;
+grant insert (
+  latitude, longitude, incident_type, description, photo_url, status,
+  confirmation_count
+) on public.reports to authenticated;
+
+revoke all on public.report_confirmations from anon, authenticated;
+
+create or replace function public.prepare_authenticated_report()
+returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
-  confirmation_total integer;
+  current_user_id uuid := auth.uid();
+  daily_report_total integer;
 begin
-  if p_device_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' then
-    raise exception using errcode = '22023', message = 'INVALID_DEVICE_TOKEN';
+  if current_user_id is null then
+    raise exception using errcode = '42501', message = 'AUTH_REQUIRED';
   end if;
 
   perform pg_advisory_xact_lock(
-    hashtext(p_device_token || (now() at time zone 'utc')::date::text)
+    hashtextextended(
+      'report:' || current_user_id::text || (now() at time zone 'utc')::date::text,
+      0
+    )
   );
 
-  insert into public.report_confirmations (report_id, device_token)
-  values (p_report_id, p_device_token);
+  select count(*)
+    into daily_report_total
+    from public.reports r
+   where r.user_id = current_user_id
+     and (r.created_at at time zone 'utc')::date =
+       (now() at time zone 'utc')::date;
+
+  if daily_report_total >= 10 then
+    raise exception using errcode = 'P0001', message = 'DAILY_REPORT_LIMIT';
+  end if;
+
+  new.user_id := current_user_id;
+  new.device_id := null;
+  return new;
+end;
+$$;
+
+drop trigger if exists prepare_authenticated_report on public.reports;
+create trigger prepare_authenticated_report
+before insert on public.reports
+for each row execute function public.prepare_authenticated_report();
+
+revoke all on function public.prepare_authenticated_report() from public;
+
+drop function if exists public.confirm_report(uuid, text);
+drop function if exists public.unconfirm_report(uuid, text);
+drop function if exists public.delete_own_report(uuid, text);
+
+create or replace function public.confirm_report(p_report_id uuid)
+returns table (
+  id uuid,
+  latitude double precision,
+  longitude double precision,
+  incident_type text,
+  description text,
+  photo_url text,
+  status text,
+  confirmation_count integer,
+  created_at timestamptz,
+  updated_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_user_id uuid := auth.uid();
+  confirmation_total integer;
+begin
+  if current_user_id is null then
+    raise exception using errcode = '42501', message = 'AUTH_REQUIRED';
+  end if;
+
+  if not exists (
+    select 1 from public.reports r
+     where r.id = p_report_id and r.status = 'OPEN'
+  ) then
+    raise exception using errcode = 'P0002', message = 'REPORT_NOT_FOUND';
+  end if;
+
+  perform pg_advisory_xact_lock(
+    hashtextextended(
+      current_user_id::text || (now() at time zone 'utc')::date::text,
+      0
+    )
+  );
+
+  insert into public.report_confirmations (report_id, user_id)
+  values (p_report_id, current_user_id);
 
   select count(*)
     into confirmation_total
-    from public.report_confirmations
-   where device_token = p_device_token
-     and (created_at at time zone 'utc')::date =
+    from public.report_confirmations c
+   where c.user_id = current_user_id
+     and (c.created_at at time zone 'utc')::date =
        (now() at time zone 'utc')::date;
 
   if confirmation_total > 50 then
@@ -85,88 +180,93 @@ begin
   end if;
 
   return query
-    update public.reports
-       set confirmation_count = confirmation_count + 1,
+    update public.reports r
+       set confirmation_count = r.confirmation_count + 1,
            updated_at = now()
-     where id = p_report_id
-     returning *;
-
-  if not found then
-    raise exception using errcode = 'P0002', message = 'REPORT_NOT_FOUND';
-  end if;
+     where r.id = p_report_id
+     returning
+       r.id, r.latitude, r.longitude, r.incident_type, r.description,
+       r.photo_url, r.status, r.confirmation_count, r.created_at, r.updated_at;
 end;
 $$;
 
-revoke all on function public.confirm_report(uuid, text) from public;
-grant execute on function public.confirm_report(uuid, text) to anon, authenticated;
+revoke all on function public.confirm_report(uuid) from public;
+grant execute on function public.confirm_report(uuid) to authenticated;
 
-create or replace function public.unconfirm_report(
-  p_report_id uuid,
-  p_device_token text
+create or replace function public.unconfirm_report(p_report_id uuid)
+returns table (
+  id uuid,
+  latitude double precision,
+  longitude double precision,
+  incident_type text,
+  description text,
+  photo_url text,
+  status text,
+  confirmation_count integer,
+  created_at timestamptz,
+  updated_at timestamptz
 )
-returns setof public.reports
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
+declare
+  current_user_id uuid := auth.uid();
 begin
-  if p_device_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' then
-    raise exception using errcode = '22023', message = 'INVALID_DEVICE_TOKEN';
+  if current_user_id is null then
+    raise exception using errcode = '42501', message = 'AUTH_REQUIRED';
   end if;
 
   perform pg_advisory_xact_lock(
-    hashtext(p_device_token || p_report_id::text)
+    hashtextextended(current_user_id::text || p_report_id::text, 0)
   );
 
-  delete from public.report_confirmations
-   where report_id = p_report_id
-     and device_token = p_device_token;
+  delete from public.report_confirmations c
+   where c.report_id = p_report_id
+     and c.user_id = current_user_id;
 
   if not found then
     raise exception using errcode = 'P0003', message = 'NOT_CONFIRMED';
   end if;
 
   return query
-    update public.reports
-       set confirmation_count = greatest(0, confirmation_count - 1),
+    update public.reports r
+       set confirmation_count = greatest(0, r.confirmation_count - 1),
            updated_at = now()
-     where id = p_report_id
-     returning *;
-
-  if not found then
-    raise exception using errcode = 'P0002', message = 'REPORT_NOT_FOUND';
-  end if;
+     where r.id = p_report_id
+     returning
+       r.id, r.latitude, r.longitude, r.incident_type, r.description,
+       r.photo_url, r.status, r.confirmation_count, r.created_at, r.updated_at;
 end;
 $$;
 
-revoke all on function public.unconfirm_report(uuid, text) from public;
-grant execute on function public.unconfirm_report(uuid, text) to anon, authenticated;
+revoke all on function public.unconfirm_report(uuid) from public;
+grant execute on function public.unconfirm_report(uuid) to authenticated;
 
-create or replace function public.delete_own_report(
-  p_report_id uuid,
-  p_device_token text
-)
+create or replace function public.delete_own_report(p_report_id uuid)
 returns boolean
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
+declare
+  current_user_id uuid := auth.uid();
 begin
-  if p_device_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' then
-    raise exception using errcode = '22023', message = 'INVALID_DEVICE_TOKEN';
+  if current_user_id is null then
+    raise exception using errcode = '42501', message = 'AUTH_REQUIRED';
   end if;
 
-  perform pg_advisory_xact_lock(hashtext(p_report_id::text));
+  perform pg_advisory_xact_lock(hashtextextended(p_report_id::text, 0));
 
-  delete from public.reports
-   where id = p_report_id
-     and device_id = p_device_token;
+  delete from public.reports r
+   where r.id = p_report_id
+     and r.user_id = current_user_id;
 
   if found then
     return true;
   end if;
 
-  if exists (select 1 from public.reports where id = p_report_id) then
+  if exists (select 1 from public.reports r where r.id = p_report_id) then
     raise exception using errcode = '42501', message = 'REPORT_NOT_OWNED';
   end if;
 
@@ -174,8 +274,30 @@ begin
 end;
 $$;
 
-revoke all on function public.delete_own_report(uuid, text) from public;
-grant execute on function public.delete_own_report(uuid, text) to anon, authenticated;
+revoke all on function public.delete_own_report(uuid) from public;
+grant execute on function public.delete_own_report(uuid) to authenticated;
+
+create or replace function public.get_my_report_state()
+returns table (owned_report_ids uuid[], confirmed_report_ids uuid[])
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select
+    coalesce(
+      (select array_agg(r.id) from public.reports r where r.user_id = auth.uid()),
+      '{}'::uuid[]
+    ),
+    coalesce(
+      (select array_agg(c.report_id) from public.report_confirmations c where c.user_id = auth.uid()),
+      '{}'::uuid[]
+    )
+  where auth.uid() is not null;
+$$;
+
+revoke all on function public.get_my_report_state() from public;
+grant execute on function public.get_my_report_state() to authenticated;
 
 revoke select on public.reports from anon, authenticated;
 grant select (
@@ -190,4 +312,17 @@ grant select (
   created_at,
   updated_at
 ) on public.reports to anon, authenticated;
-revoke update, delete on public.reports from anon, authenticated;
+
+insert into storage.buckets (id, name, public)
+values ('reports', 'reports', true)
+on conflict (id) do update set public = excluded.public;
+
+drop policy if exists "Authenticated users upload own report photos" on storage.objects;
+create policy "Authenticated users upload own report photos"
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'reports'
+    and (storage.foldername(name))[1] = (select auth.uid()::text)
+  );
