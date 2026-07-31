@@ -73,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!supabase) return;
 
     let active = true;
+    let authEventSeen = false;
     const applyUser = (nextUser: User | undefined) => {
       if (!active) return;
       setUser(publicUser(nextUser));
@@ -80,10 +81,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     void supabase.auth.getSession().then(({ data }) => {
-      applyUser(data.session?.user);
+      if (!authEventSeen) applyUser(data.session?.user);
     });
 
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      authEventSeen = true;
       applyUser(session?.user);
     });
 

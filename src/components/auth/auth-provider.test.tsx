@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session } from '@supabase/supabase-js';
 import type { ReactElement, ReactNode } from 'react';
@@ -119,6 +119,32 @@ describe('AuthProvider', () => {
     expect(screen.getByTestId('user-keys')).toHaveTextContent('email,id');
     expect(mocks.getSession).toHaveBeenCalledTimes(1);
     expect(mocks.onAuthStateChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a newer auth event when the initial session resolves later', async () => {
+    let resolveSession!: (value: { data: { session: Session } }) => void;
+    mocks.getSession.mockReturnValue(
+      new Promise((resolve) => {
+        resolveSession = resolve;
+      }),
+    );
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+
+    act(() => emitAuthChange(null));
+    expect(screen.getByTestId('status')).toHaveTextContent('anonymous');
+
+    await act(async () => {
+      resolveSession({ data: { session: sessionFor('stale@example.com') } });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('status')).toHaveTextContent('anonymous');
+    expect(screen.getByTestId('email')).toBeEmptyDOMElement();
   });
 
   it('stores the intent before starting Google OAuth with a root-only callback', async () => {
