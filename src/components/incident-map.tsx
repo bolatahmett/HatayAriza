@@ -8,6 +8,7 @@ import {
   MapCanvas,
   type MapCanvasHandle,
   type MapPoint,
+  type MapSearchResult,
 } from '@/components/incident-map/map-canvas';
 import { MapControls } from '@/components/incident-map/map-controls';
 import { MapHeader } from '@/components/incident-map/map-header';
@@ -38,11 +39,6 @@ import type { IncidentFilter, Report } from '@/types/report';
 
 const HATAY_CENTER: MapPoint = { lng: 36.2, lat: 36.2 };
 
-type SearchResult = {
-  place_name: string;
-  center: [number, number];
-};
-
 export function IncidentMap() {
   const mapRef = useRef<MapCanvasHandle | null>(null);
   const [deviceId] = useState(getDeviceId);
@@ -71,13 +67,13 @@ export function IncidentMap() {
   const [searchValue, setSearchValue] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [searchResults, setSearchResults] = useState<MapSearchResult[]>([]);
   const [isLocating, setIsLocating] = useState(false);
   const [reportPendingDeletion, setReportPendingDeletion] = useState<
     string | null
   >(null);
   const [deleting, setDeleting] = useState(false);
-  const demoMode = !process.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN;
+  const demoMode = !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
   const selectedReport = useMemo(
     () =>
@@ -339,21 +335,9 @@ export function IncidentMap() {
     setSearchError(null);
     setSearchResults([]);
     try {
-      const response = await fetch(
-        `/api/geocode?query=${encodeURIComponent(query)}`,
-      );
-      if (!response.ok) throw new Error('Geocode failed');
-      const payload = (await response.json()) as {
-        features?: SearchResult[];
-      };
-      const results = Array.isArray(payload.features)
-        ? payload.features.filter(
-            (item) =>
-              typeof item.place_name === 'string' &&
-              Array.isArray(item.center) &&
-              item.center.length === 2,
-          )
-        : [];
+      const map = mapRef.current;
+      if (!map) throw new Error('Map is not ready');
+      const results = await map.searchPlaces(query);
       setSearchResults(results);
       if (results.length === 0) {
         setSearchError('Bu aramayla eşleşen bir konum bulunamadı.');
@@ -365,10 +349,10 @@ export function IncidentMap() {
     }
   }
 
-  function chooseSearchResult(result: SearchResult) {
-    const nextCenter = { lng: result.center[0], lat: result.center[1] };
+  function chooseSearchResult(result: MapSearchResult) {
+    const nextCenter = result.point;
     setCenter(nextCenter);
-    setSearchValue(result.place_name);
+    setSearchValue(result.placeName);
     setSearchResults([]);
     mapRef.current?.flyTo(nextCenter, 15);
   }
@@ -408,7 +392,7 @@ export function IncidentMap() {
               {searchResults.map((result) => (
                 <button
                   className="flex min-h-12 w-full items-center gap-2.5 border-b border-ink/10 px-3.5 text-left text-sm font-semibold text-ink/75 transition last:border-b-0 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-terracotta"
-                  key={`${result.place_name}-${result.center.join('-')}`}
+                  key={`${result.placeName}-${result.point.lng}-${result.point.lat}`}
                   onClick={() => chooseSearchResult(result)}
                   type="button"
                 >
@@ -416,7 +400,7 @@ export function IncidentMap() {
                     aria-hidden="true"
                     className="size-4 shrink-0 text-terracotta"
                   />
-                  {result.place_name}
+                  {result.placeName}
                 </button>
               ))}
             </div>

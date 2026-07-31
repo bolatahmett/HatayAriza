@@ -32,12 +32,11 @@ NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=your-google-maps-api-key
 NEXT_PUBLIC_GOOGLE_MAP_ID=your-google-map-id
 ```
 
-Enable the Maps JavaScript API for the Google Cloud project. Restrict the API
-key to the production and localhost website origins and restrict its API scope
-to Maps JavaScript API. Create a JavaScript vector Map ID for Advanced Markers.
-
-A Mapbox token is optional and is used only for full address search; without
-it, the app uses its built-in sample locations.
+Enable both Maps JavaScript API and Geocoding API for the Google Cloud project.
+Restrict the API key to the production and localhost website origins and
+restrict its API scope to those two APIs. Create a JavaScript vector Map ID for
+Advanced Markers. Address search uses the browser-side Google Geocoding service
+and is biased to the currently visible Hatay map area.
 
 ## Supabase Setup
 

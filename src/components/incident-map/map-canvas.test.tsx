@@ -8,6 +8,7 @@ import {
 import type { Report } from '@/types/report';
 
 const googleState = vi.hoisted(() => ({
+  geocode: vi.fn(),
   importLibraryCalls: [] as string[],
   mapClick: null as null | ((event: {
     latLng: { lat: () => number; lng: () => number };
@@ -35,6 +36,10 @@ vi.mock('@googlemaps/js-api-loader', () => {
       return { remove: vi.fn() };
     }
 
+    getBounds() {
+      return { north: 37, south: 35.7, east: 37, west: 35.7 };
+    }
+
     panTo(point: unknown) {
       googleState.panTo(point);
     }
@@ -45,7 +50,15 @@ vi.mock('@googlemaps/js-api-loader', () => {
   }
 
   class MockPinElement {
-    element = document.createElement('span');
+    constructor() {
+      const element = document.createElement('span');
+      Object.defineProperty(element, 'element', {
+        get() {
+          throw new Error('Deprecated PinElement.element was accessed');
+        },
+      });
+      return element as unknown as MockPinElement;
+    }
   }
 
   class MockAdvancedMarkerElement {
@@ -77,6 +90,15 @@ vi.mock('@googlemaps/js-api-loader', () => {
           PinElement: MockPinElement,
         };
       }
+      if (library === 'geocoding') {
+        return {
+          Geocoder: class MockGeocoder {
+            geocode(request: google.maps.GeocoderRequest) {
+              return googleState.geocode(request);
+            }
+          },
+        };
+      }
       throw new Error(`Unexpected Google Maps library: ${library}`);
     }),
   };
@@ -97,6 +119,7 @@ const baseProps = {
 describe('Google MapCanvas bridge', () => {
   beforeEach(() => {
     googleState.importLibraryCalls = [];
+    googleState.geocode.mockReset().mockResolvedValue({ results: [] });
     googleState.mapClick = null;
     googleState.mapContainer = null;
     googleState.mapOptions = null;
@@ -183,6 +206,47 @@ describe('Google MapCanvas bridge', () => {
       lat: 36.21,
     });
     expect(googleState.setZoom).toHaveBeenCalledWith(16);
+  });
+
+  it('searches Turkish addresses with Google Geocoding and normalizes results', async () => {
+    googleState.geocode.mockResolvedValue({
+      results: [
+        {
+          formatted_address: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+          geometry: {
+            location: { lat: () => 36.1302, lng: () => 36.1458 },
+          },
+        },
+      ],
+    });
+    const mapRef = createRef<MapCanvasHandle>();
+    render(
+      <MapCanvas
+        {...baseProps}
+        ref={mapRef}
+        selectingLocation={false}
+      />,
+    );
+    await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
+
+    let results: Awaited<ReturnType<MapCanvasHandle['searchPlaces']>> = [];
+    await act(async () => {
+      results = (await mapRef.current?.searchPlaces('Harbiye')) ?? [];
+    });
+
+    expect(googleState.geocode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: 'Harbiye',
+        componentRestrictions: { country: 'TR' },
+        region: 'TR',
+      }),
+    );
+    expect(results).toEqual([
+      {
+        placeName: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+        point: { lat: 36.1302, lng: 36.1458 },
+      },
+    ]);
   });
 
   it('renders reports as accessible clickable advanced markers', async () => {

@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import { forwardRef, useImperativeHandle } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IncidentMap } from '@/components/incident-map';
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   getConfirmedReportIds: vi.fn(),
   getOwnedReportIds: vi.fn(),
   uploadReportPhoto: vi.fn(),
+  flyTo: vi.fn(),
+  searchPlaces: vi.fn(),
 }));
 
 vi.mock('@/lib/reports', () => ({
@@ -38,25 +41,34 @@ vi.mock('@/lib/storage', () => ({
 }));
 
 vi.mock('@/components/incident-map/map-canvas', () => ({
-  MapCanvas: ({
-    onLocationSelect,
-    onReportSelect,
-  }: {
-    onLocationSelect: (point: { lng: number; lat: number }) => void;
-    onReportSelect: (id: string) => void;
-  }) => (
-    <div aria-label="Test haritası">
-      <button
-        onClick={() => onLocationSelect({ lng: 36.2, lat: 36.2 })}
-        type="button"
-      >
-        Haritada konum seç
-      </button>
-      <button onClick={() => onReportSelect('demo-road-1')} type="button">
-        Yol arızasını seç
-      </button>
-    </div>
-  ),
+  MapCanvas: forwardRef(function MockMapCanvas(
+    {
+      onLocationSelect,
+      onReportSelect,
+    }: {
+      onLocationSelect: (point: { lng: number; lat: number }) => void;
+      onReportSelect: (id: string) => void;
+    },
+    ref,
+  ) {
+    useImperativeHandle(ref, () => ({
+      flyTo: mocks.flyTo,
+      searchPlaces: mocks.searchPlaces,
+    }));
+    return (
+      <div aria-label="Test haritası">
+        <button
+          onClick={() => onLocationSelect({ lng: 36.2, lat: 36.2 })}
+          type="button"
+        >
+          Haritada konum seç
+        </button>
+        <button onClick={() => onReportSelect('demo-road-1')} type="button">
+          Yol arızasını seç
+        </button>
+      </div>
+    );
+  }),
 }));
 
 const seedReport: Report = {
@@ -84,6 +96,8 @@ describe('IncidentMap citizen reporting flow', () => {
     mocks.getConfirmedReportIds.mockReset().mockReturnValue([]);
     mocks.getOwnedReportIds.mockReset().mockReturnValue([]);
     mocks.uploadReportPhoto.mockReset();
+    mocks.flyTo.mockReset();
+    mocks.searchPlaces.mockReset().mockResolvedValue([]);
   });
 
   it('starts a two-stage report and announces successful submission', async () => {
@@ -180,6 +194,37 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(getCurrentPosition).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Konumumu bul' }));
     expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows Google address results and focuses the selected place', async () => {
+    mocks.searchPlaces.mockResolvedValue([
+      {
+        placeName: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+        point: { lng: 36.1458, lat: 36.1302 },
+      },
+    ]);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await screen.findByText('HatayArıza');
+
+    await user.type(
+      screen.getByPlaceholderText('Adres veya mahalle ara'),
+      'Harbiye',
+    );
+    await user.click(screen.getByRole('button', { name: 'Ara', exact: true }));
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+      }),
+    );
+
+    expect(screen.getByPlaceholderText('Adres veya mahalle ara')).toHaveValue(
+      'Harbiye Mahallesi, Defne/Hatay, Türkiye',
+    );
+    expect(mocks.flyTo).toHaveBeenCalledWith(
+      { lng: 36.1458, lat: 36.1302 },
+      15,
+    );
   });
 
   it('lets a citizen undo a successful confirmation', async () => {

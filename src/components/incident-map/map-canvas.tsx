@@ -18,8 +18,14 @@ import type { IncidentFilter, Report } from '@/types/report';
 
 export type MapPoint = { lng: number; lat: number };
 
+export type MapSearchResult = {
+  placeName: string;
+  point: MapPoint;
+};
+
 export type MapCanvasHandle = {
   flyTo: (center: MapPoint, zoom?: number) => void;
+  searchPlaces: (query: string) => Promise<MapSearchResult[]>;
 };
 
 type MapCanvasProps = {
@@ -114,6 +120,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
     const containerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<google.maps.Map | null>(null);
     const markerLibraryRef = useRef<google.maps.MarkerLibrary | null>(null);
+    const geocoderRef = useRef<google.maps.Geocoder | null>(null);
     const selectedMarkerRef =
       useRef<google.maps.marker.AdvancedMarkerElement | null>(null);
     const reportMarkersRef = useRef<MarkerEntry[]>([]);
@@ -142,6 +149,39 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         flyTo(nextCenter, zoom = 15) {
           mapRef.current?.panTo(nextCenter);
           mapRef.current?.setZoom(zoom);
+        },
+        async searchPlaces(query) {
+          const map = mapRef.current;
+          if (!map) throw new Error('Google Maps henüz hazır değil.');
+
+          if (!geocoderRef.current) {
+            const { Geocoder } = (await importLibrary(
+              'geocoding',
+            )) as google.maps.GeocodingLibrary;
+            geocoderRef.current = new Geocoder();
+          }
+
+          const bounds = map.getBounds();
+          const { results } = await geocoderRef.current.geocode({
+            address: query,
+            componentRestrictions: { country: 'TR' },
+            region: 'TR',
+            ...(bounds ? { bounds } : {}),
+          });
+
+          return results.slice(0, 5).flatMap((result) => {
+            const lat = result.geometry.location.lat();
+            const lng = result.geometry.location.lng();
+            if (!result.formatted_address || !Number.isFinite(lat + lng)) {
+              return [];
+            }
+            return [
+              {
+                placeName: result.formatted_address,
+                point: { lat, lng },
+              },
+            ];
+          });
         },
       }),
       [],
@@ -233,6 +273,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         selectedMarkerRef.current = null;
         mapRef.current = null;
         markerLibraryRef.current = null;
+        geocoderRef.current = null;
         setReadyMap((currentMap) =>
           currentMap === createdMap ? null : currentMap,
         );
@@ -263,7 +304,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           glyphColor: '#ffffff',
           scale: selected ? 1.15 : 0.95,
         });
-        element.append(pin.element);
+        element.append(pin);
 
         const handleClick = (event: Event) => {
           event.stopPropagation();
