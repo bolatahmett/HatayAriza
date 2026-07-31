@@ -43,11 +43,21 @@ vi.mock('@/lib/storage', () => ({
 vi.mock('@/components/incident-map/map-canvas', () => ({
   MapCanvas: forwardRef(function MockMapCanvas(
     {
+      confirmedReportIds,
+      onDeleteReport,
       onLocationSelect,
       onReportSelect,
+      onToggleConfirmation,
+      ownedReportIds,
+      selectedReportId,
     }: {
+      confirmedReportIds: string[];
+      onDeleteReport: (id: string) => void;
       onLocationSelect: (point: { lng: number; lat: number }) => void;
-      onReportSelect: (id: string) => void;
+      onReportSelect: (id: string | null) => void;
+      onToggleConfirmation: (id: string) => void;
+      ownedReportIds: string[];
+      selectedReportId: string | null;
     },
     ref,
   ) {
@@ -66,6 +76,28 @@ vi.mock('@/components/incident-map/map-canvas', () => ({
         <button onClick={() => onReportSelect('demo-road-1')} type="button">
           Yol arızasını seç
         </button>
+        {selectedReportId ? (
+          <section aria-label="Test arıza popup">
+            <span>{selectedReportId}</span>
+            <button
+              onClick={() => onToggleConfirmation(selectedReportId)}
+              type="button"
+            >
+              {confirmedReportIds.includes(selectedReportId)
+                ? 'Doğrulamayı geri al'
+                : 'Bu arıza devam ediyor'}
+            </button>
+            {ownedReportIds.includes(selectedReportId) ? (
+              <button
+                aria-label="Kaydı sil"
+                onClick={() => onDeleteReport(selectedReportId)}
+                type="button"
+              >
+                Kaydı sil
+              </button>
+            ) : null}
+          </section>
+        ) : null}
       </div>
     );
   }),
@@ -126,9 +158,8 @@ function setDesktopViewport(matches: boolean) {
 }
 
 async function openSelectedReport(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(
-    await screen.findByRole('button', { name: 'Arıza detayını aç' }),
-  );
+  await user.click(await screen.findByRole('button', { name: 'Yol arızasını seç' }));
+  await screen.findByRole('region', { name: 'Test arıza popup' });
 }
 
 describe('IncidentMap citizen reporting flow', () => {
@@ -145,6 +176,47 @@ describe('IncidentMap citizen reporting flow', () => {
     mocks.uploadReportPhoto.mockReset();
     mocks.flyTo.mockReset();
     mocks.searchPlaces.mockReset().mockResolvedValue([]);
+  });
+
+  it('filters by category, ranks incidents, then focuses and selects a list report', async () => {
+    const waterLow: Report = {
+      ...seedReport,
+      id: 'water-low',
+      incident_type: 'Water',
+      description: 'Az doğrulanan su arızası',
+      confirmation_count: 2,
+    };
+    const waterHigh: Report = {
+      ...waterLow,
+      id: 'water-high',
+      latitude: 36.21,
+      longitude: 36.18,
+      description: 'Çok doğrulanan su arızası',
+      confirmation_count: 9,
+    };
+    mocks.fetchReports.mockResolvedValue([waterLow, seedReport, waterHigh]);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Su, 2 arıza' }),
+    );
+    const rows = screen.getAllByRole('button', { name: /su arızası, \d+ doğrulama/i });
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Çok doğrulanan su arızası'),
+      expect.stringContaining('Az doğrulanan su arızası'),
+    ]);
+
+    await user.click(rows[0]);
+
+    expect(mocks.flyTo).toHaveBeenCalledWith(
+      { lng: 36.18, lat: 36.21 },
+      16,
+    );
+    expect(screen.getByRole('region', { name: 'Test arıza popup' })).toHaveTextContent(
+      'water-high',
+    );
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('starts a two-stage report and announces successful submission', async () => {
@@ -292,7 +364,7 @@ describe('IncidentMap citizen reporting flow', () => {
       await screen.findByRole('button', { name: 'Adres ara' }),
     ).toHaveAttribute('aria-expanded', 'false');
     expect(
-      screen.getByRole('button', { name: 'Arıza detayını aç' }),
+      screen.getByRole('button', { name: 'Yol, 1 arıza' }),
     ).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Adres ara' }));
     await user.type(
@@ -339,18 +411,15 @@ describe('IncidentMap citizen reporting flow', () => {
   it('opens and focuses the selected marker report', async () => {
     const user = userEvent.setup();
     render(<IncidentMap />);
-    await screen.findByRole('button', { name: 'Arıza detayını aç' });
+    await screen.findByRole('button', { name: 'Yol, 1 arıza' });
 
     await user.click(
       screen.getByRole('button', { name: 'Yol arızasını seç' }),
     );
-    expect(screen.getByText(seedReport.description)).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Test arıza popup' })).toHaveTextContent(
+      seedReport.id,
+    );
     expect(mocks.flyTo).toHaveBeenCalledWith({ lng: 36.2, lat: 36.2 }, 15);
-
-    mocks.flyTo.mockClear();
-    await user.click(screen.getByRole('button', { name: 'Haritada göster' }));
-    expect(mocks.flyTo).toHaveBeenCalledWith({ lng: 36.2, lat: 36.2 }, 16);
-    expect(screen.getByText(seedReport.description)).toBeVisible();
   });
 
   it('shows Turkish feedback instead of focusing invalid report coordinates', async () => {
@@ -359,7 +428,7 @@ describe('IncidentMap citizen reporting flow', () => {
     ]);
     const user = userEvent.setup();
     render(<IncidentMap />);
-    await screen.findByRole('button', { name: 'Arıza detayını aç' });
+    await screen.findByRole('button', { name: 'Yol, 1 arıza' });
 
     await user.click(
       screen.getByRole('button', { name: 'Yol arızasını seç' }),
@@ -439,8 +508,9 @@ describe('IncidentMap citizen reporting flow', () => {
       created.description,
     );
     await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
-    await openSelectedReport(user);
-    await screen.findByText(created.description);
+    expect(
+      await screen.findByRole('region', { name: 'Test arıza popup' }),
+    ).toHaveTextContent(created.id);
 
     await user.click(screen.getByRole('button', { name: 'Kaydı sil' }));
     expect(
@@ -455,8 +525,9 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Bildiriminiz silindi.',
     );
+    expect(screen.getByRole('list', { name: 'Yol arızaları' })).toBeVisible();
     expect(
-      screen.getByRole('button', { name: 'Arıza detayını aç' }),
-    ).toBeVisible();
+      screen.queryByRole('region', { name: 'Test arıza popup' }),
+    ).not.toBeInTheDocument();
   });
 });

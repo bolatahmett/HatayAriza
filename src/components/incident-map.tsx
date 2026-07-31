@@ -2,8 +2,8 @@
 
 import { MapPin } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { IncidentFilters } from '@/components/incident-map/incident-filters';
 import { DeleteReportDialog } from '@/components/incident-map/delete-report-dialog';
+import { IncidentDiscoverySheet } from '@/components/incident-map/incident-discovery-sheet';
 import {
   MapCanvas,
   type MapCanvasHandle,
@@ -17,7 +17,6 @@ import {
   type ReportDraft,
 } from '@/components/incident-map/report-composer';
 import {
-  ReportPreviewSheet,
   type ConfirmState,
 } from '@/components/incident-map/report-preview-sheet';
 import {
@@ -35,7 +34,7 @@ import {
 } from '@/lib/reports';
 import { uploadReportPhoto } from '@/lib/storage';
 import { supabase } from '@/lib/supabase';
-import type { IncidentFilter, Report } from '@/types/report';
+import type { IncidentType, Report } from '@/types/report';
 
 const HATAY_CENTER: MapPoint = { lng: 36.2, lat: 36.2 };
 const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
@@ -52,7 +51,8 @@ export function IncidentMap() {
   const [ownedReportIds, setOwnedReportIds] = useState<string[]>(() =>
     getOwnedReportIds(deviceId),
   );
-  const [filter, setFilter] = useState<IncidentFilter>('All');
+  const [selectedIncidentType, setSelectedIncidentType] =
+    useState<IncidentType | null>(null);
   const [center, setCenter] = useState<MapPoint>(HATAY_CENTER);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [selectedLocation, setSelectedLocation] = useState<MapPoint | null>(
@@ -78,14 +78,11 @@ export function IncidentMap() {
   const [deleting, setDeleting] = useState(false);
   const [desktopLayout, setDesktopLayout] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
-  const [detailExpanded, setDetailExpanded] = useState(false);
   const demoMode = !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
   const selectedReport = useMemo(
     () =>
-      reports.find((report) => report.id === selectedReportId) ??
-      reports[0] ??
-      null,
+      reports.find((report) => report.id === selectedReportId) ?? null,
     [reports, selectedReportId],
   );
 
@@ -107,7 +104,6 @@ export function IncidentMap() {
       .then((nextReports) => {
         if (!active) return;
         setReports(nextReports);
-        setSelectedReportId((current) => current ?? nextReports[0]?.id ?? null);
         setNotice(null);
       })
       .catch(() => {
@@ -181,14 +177,22 @@ export function IncidentMap() {
     mapRef.current?.flyTo(location, 16);
   }
 
-  function selectReport(reportId: string) {
+  function selectReport(reportId: string | null) {
     setSelectedReportId(reportId);
     setConfirmState('idle');
+    if (!reportId) return;
     const report = reports.find((item) => item.id === reportId);
     if (report) {
-      setDetailExpanded(true);
+      setSelectedIncidentType(report.incident_type);
       focusReport(report, 15);
     }
+  }
+
+  function selectReportFromList(report: Report) {
+    setSelectedIncidentType(report.incident_type);
+    setSelectedReportId(report.id);
+    setConfirmState('idle');
+    focusReport(report);
   }
 
   function changeSearchExpanded(expanded: boolean) {
@@ -235,6 +239,7 @@ export function IncidentMap() {
           : [created, ...current],
       );
       setSelectedReportId(created.id);
+      setSelectedIncidentType(created.incident_type);
       setOwnedReportIds((current) =>
         current.includes(created.id) ? current : [...current, created.id],
       );
@@ -311,8 +316,17 @@ export function IncidentMap() {
       setConfirmedReportIds((current) =>
         current.filter((id) => id !== reportPendingDeletion),
       );
-      setSelectedReportId(nextReports[0]?.id ?? null);
-      setDetailExpanded(false);
+      setSelectedReportId(null);
+      if (
+        selectedIncidentType &&
+        !nextReports.some(
+          (report) =>
+            report.status === 'OPEN' &&
+            report.incident_type === selectedIncidentType,
+        )
+      ) {
+        setSelectedIncidentType(null);
+      }
       setReportPendingDeletion(null);
       setNotice({ tone: 'success', message: 'Bildiriminiz silindi.' });
     } catch (error) {
@@ -398,10 +412,17 @@ export function IncidentMap() {
     <div className="relative h-[100dvh] min-h-[38rem] overflow-hidden bg-mist">
       <MapCanvas
         center={center}
-        filter={filter}
+        confirmState={confirmState}
+        confirmedReportIds={confirmedReportIds}
+        filter={selectedIncidentType ?? 'All'}
+        onDeleteReport={setReportPendingDeletion}
         onLocationSelect={selectLocation}
         onMapReady={() => undefined}
         onReportSelect={selectReport}
+        onToggleConfirmation={(reportId) =>
+          void toggleSelectedReportConfirmation(reportId)
+        }
+        ownedReportIds={ownedReportIds}
         ref={mapRef}
         reports={reports}
         selectedLocation={selectedLocation}
@@ -446,10 +467,7 @@ export function IncidentMap() {
           ) : null}
         </div>
 
-        <div className="pointer-events-auto mt-3 flex items-center gap-2 md:max-w-[48rem]">
-          <div className="min-w-0 flex-1">
-            <IncidentFilters onChange={setFilter} value={filter} />
-          </div>
+        <div className="pointer-events-auto mt-3 flex items-center justify-end md:max-w-[27rem]">
           <MapControls
             isLocating={isLocating}
             onLocate={locateCitizen}
@@ -462,25 +480,20 @@ export function IncidentMap() {
       </div>
 
       <div className="absolute inset-x-0 bottom-0 z-20 md:bottom-6 md:left-6 md:right-auto md:w-[27rem]">
-        <ReportPreviewSheet
-          canDelete={
-            selectedReport ? ownedReportIds.includes(selectedReport.id) : false
-          }
-          confirmState={confirmState}
-          confirmed={
-            selectedReport
-              ? confirmedReportIds.includes(selectedReport.id)
-              : false
-          }
-          expanded={detailExpanded}
-          onDelete={setReportPendingDeletion}
-          onExpandedChange={setDetailExpanded}
-          onFocusReport={(report) => focusReport(report)}
-          onToggleConfirmation={(reportId) =>
-            void toggleSelectedReportConfirmation(reportId)
-          }
+        <IncidentDiscoverySheet
+          onBack={() => {
+            setSelectedIncidentType(null);
+            setSelectedReportId(null);
+          }}
           onReport={startReport}
-          report={selectedReport}
+          onSelectReport={selectReportFromList}
+          onSelectType={(type) => {
+            setSelectedIncidentType(type);
+            setSelectedReportId(null);
+          }}
+          reports={reports}
+          selectedReportId={selectedReportId}
+          selectedType={selectedIncidentType}
         />
       </div>
 
