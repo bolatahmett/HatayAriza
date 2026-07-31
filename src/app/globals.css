@@ -40,11 +40,11 @@ button,
   padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
 
-.maplibregl-canvas {
-  outline: none;
-}
-
 .incident-report-marker {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
   cursor: pointer;
   filter: drop-shadow(0 4px 5px rgb(16 33 59 / 0.28));
   transition:
@@ -63,6 +63,19 @@ button,
   border-radius: 9999px;
   outline: 3px solid var(--terracotta);
   outline-offset: 3px;
+}
+
+[data-selecting='true'] .gm-style {
+  cursor: crosshair !important;
+}
+
+.selected-location-marker {
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 3px solid white;
+  border-radius: 9999px;
+  background: var(--terracotta);
+  box-shadow: 0 6px 14px rgb(16 33 59 / 0.32);
 }
 
 @media (prefers-reduced-motion: reduce) {

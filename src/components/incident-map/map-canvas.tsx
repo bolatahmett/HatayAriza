@@ -1,12 +1,13 @@
 'use client';
 
-import * as maplibregl from 'maplibre-gl';
+import { importLibrary, setOptions } from '@googlemaps/js-api-loader';
 import {
   forwardRef,
   useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import {
   getIncidentColor,
@@ -14,7 +15,6 @@ import {
 } from '@/lib/incident-metadata';
 import { filterReports } from '@/lib/report-view';
 import type { IncidentFilter, Report } from '@/types/report';
-import 'maplibre-gl/dist/maplibre-gl.css';
 
 export type MapPoint = { lng: number; lat: number };
 
@@ -32,31 +32,67 @@ type MapCanvasProps = {
   onLocationSelect: (location: MapPoint) => void;
   onReportSelect: (reportId: string) => void;
   onMapReady?: () => void;
+  googleMapsApiKey?: string;
+  googleMapsMapId?: string;
 };
 
-const BASE_MAP_STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    cartoVoyager: {
-      type: 'raster',
-      tiles: [
-        'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-      ],
-      tileSize: 256,
-      minzoom: 0,
-      maxzoom: 20,
-      attribution:
-        '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap katkıda bulunanlar</a> © <a href="https://carto.com/attributions">CARTO</a>',
-    },
-  },
-  layers: [
-    {
-      id: 'carto-voyager',
-      type: 'raster',
-      source: 'cartoVoyager',
-    },
-  ],
+type GoogleLibraries = {
+  maps: google.maps.MapsLibrary;
+  marker: google.maps.MarkerLibrary;
 };
+
+type MarkerEntry = {
+  element: HTMLElement;
+  handleClick: (event: Event) => void;
+  marker: google.maps.marker.AdvancedMarkerElement;
+};
+
+type GoogleAuthWindow = Window & {
+  gm_authFailure?: () => void;
+};
+
+let configuredApiKey: string | null = null;
+let googleLibrariesPromise: Promise<GoogleLibraries> | null = null;
+
+function loadGoogleMaps(apiKey: string) {
+  if (configuredApiKey && configuredApiKey !== apiKey) {
+    return Promise.reject(
+      new Error('Google Maps farklı bir API anahtarıyla zaten yüklendi.'),
+    );
+  }
+
+  if (!configuredApiKey) {
+    configuredApiKey = apiKey;
+    setOptions({
+      key: apiKey,
+      language: 'tr',
+      region: 'TR',
+      v: 'weekly',
+    });
+  }
+
+  if (!googleLibrariesPromise) {
+    const loadPromise = Promise.all([
+      importLibrary('maps') as Promise<google.maps.MapsLibrary>,
+      importLibrary('marker') as Promise<google.maps.MarkerLibrary>,
+    ]).then(([maps, marker]) => ({ maps, marker }));
+    googleLibrariesPromise = loadPromise;
+    void loadPromise.catch(() => {
+      if (googleLibrariesPromise === loadPromise) {
+        googleLibrariesPromise = null;
+      }
+    });
+  }
+
+  return googleLibrariesPromise;
+}
+
+function clearMarkerEntries(entries: MarkerEntry[]) {
+  entries.forEach(({ element, handleClick, marker }) => {
+    element.removeEventListener('click', handleClick);
+    marker.map = null;
+  });
+}
 
 export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
   function MapCanvas(
@@ -70,152 +106,229 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       onLocationSelect,
       onReportSelect,
       onMapReady,
+      googleMapsApiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? '',
+      googleMapsMapId = process.env.NEXT_PUBLIC_GOOGLE_MAP_ID ?? 'DEMO_MAP_ID',
     },
     forwardedRef,
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const mapRef = useRef<maplibregl.Map | null>(null);
-    const selectedMarkerRef = useRef<maplibregl.Marker | null>(null);
-    const reportMarkersRef = useRef<maplibregl.Marker[]>([]);
+    const mapRef = useRef<google.maps.Map | null>(null);
+    const markerLibraryRef = useRef<google.maps.MarkerLibrary | null>(null);
+    const selectedMarkerRef =
+      useRef<google.maps.marker.AdvancedMarkerElement | null>(null);
+    const reportMarkersRef = useRef<MarkerEntry[]>([]);
     const selectingRef = useRef(selectingLocation);
     const locationSelectRef = useRef(onLocationSelect);
     const reportSelectRef = useRef(onReportSelect);
     const readyRef = useRef(onMapReady);
     const initialCenterRef = useRef(center);
+    const [readyMap, setReadyMap] = useState<google.maps.Map | null>(null);
+    const [loadError, setLoadError] = useState(false);
     const visibleReports = useMemo(
       () => filterReports(reports, filter),
       [reports, filter],
     );
+
     useEffect(() => {
       selectingRef.current = selectingLocation;
       locationSelectRef.current = onLocationSelect;
       reportSelectRef.current = onReportSelect;
       readyRef.current = onMapReady;
-    }, [
-      onLocationSelect,
-      onMapReady,
-      onReportSelect,
-      selectingLocation,
-    ]);
+    }, [onLocationSelect, onMapReady, onReportSelect, selectingLocation]);
 
     useImperativeHandle(
       forwardedRef,
       () => ({
         flyTo(nextCenter, zoom = 15) {
-          mapRef.current?.flyTo({
-            center: [nextCenter.lng, nextCenter.lat],
-            zoom,
-            essential: true,
-          });
+          mapRef.current?.panTo(nextCenter);
+          mapRef.current?.setZoom(zoom);
         },
       }),
       [],
     );
 
     useEffect(() => {
-      if (!containerRef.current) return;
+      const container = containerRef.current;
+      if (!container || !googleMapsApiKey) return;
 
-      const map = new maplibregl.Map({
-        container: containerRef.current,
-        style: BASE_MAP_STYLE,
-        center: [initialCenterRef.current.lng, initialCenterRef.current.lat],
-        zoom: 11.5,
-        minZoom: 11,
-        maxZoom: 17,
-        attributionControl: {},
-        dragPan: true,
-        scrollZoom: true,
-        touchZoomRotate: true,
-      });
-      mapRef.current = map;
-      const resizeMap = () => map.resize();
-      window.addEventListener('resize', resizeMap);
-
-      const handleMapClick = (event: maplibregl.MapMouseEvent) => {
-        if (!selectingRef.current) return;
-        locationSelectRef.current({
-          lng: event.lngLat.lng,
-          lat: event.lngLat.lat,
-        });
+      let cancelled = false;
+      let authenticationFailed = false;
+      let createdMap: google.maps.Map | null = null;
+      let clickListener: google.maps.MapsEventListener | null = null;
+      let idleListener: google.maps.MapsEventListener | null = null;
+      const authWindow = window as GoogleAuthWindow;
+      const previousAuthFailure = authWindow.gm_authFailure;
+      const handleAuthFailure = () => {
+        authenticationFailed = true;
+        previousAuthFailure?.();
+        if (cancelled) return;
+        setReadyMap(null);
+        setLoadError(true);
       };
+      authWindow.gm_authFailure = handleAuthFailure;
 
-      map.on('load', () => {
-        map.resize();
-        readyRef.current?.();
-      });
-      map.on('click', handleMapClick);
+      void loadGoogleMaps(googleMapsApiKey)
+        .then(({ maps, marker }) => {
+          if (cancelled || authenticationFailed) return;
+
+          const map = new maps.Map(container, {
+            center: {
+              lat: initialCenterRef.current.lat,
+              lng: initialCenterRef.current.lng,
+            },
+            zoom: 11.5,
+            minZoom: 11,
+            maxZoom: 17,
+            gestureHandling: 'greedy',
+            mapTypeControl: false,
+            streetViewControl: false,
+            fullscreenControl: false,
+            clickableIcons: false,
+            mapId: googleMapsMapId || 'DEMO_MAP_ID',
+            backgroundColor: '#e8ede9',
+          });
+          createdMap = map;
+          mapRef.current = map;
+          markerLibraryRef.current = marker;
+          setLoadError(false);
+          setReadyMap(map);
+
+          clickListener = map.addListener(
+            'click',
+            (event: google.maps.MapMouseEvent) => {
+              if (!selectingRef.current || !event.latLng) return;
+              locationSelectRef.current({
+                lng: event.latLng.lng(),
+                lat: event.latLng.lat(),
+              });
+            },
+          );
+
+          let readyNotified = false;
+          idleListener = map.addListener('idle', () => {
+            if (readyNotified) return;
+            readyNotified = true;
+            readyRef.current?.();
+          });
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          console.error('Google Maps yüklenemedi:', error);
+          setReadyMap(null);
+          setLoadError(true);
+        });
 
       return () => {
-        reportMarkersRef.current.forEach((marker) => marker.remove());
+        cancelled = true;
+        if (authWindow.gm_authFailure === handleAuthFailure) {
+          authWindow.gm_authFailure = previousAuthFailure;
+        }
+        clickListener?.remove();
+        idleListener?.remove();
+        clearMarkerEntries(reportMarkersRef.current);
         reportMarkersRef.current = [];
-        selectedMarkerRef.current?.remove();
+        if (selectedMarkerRef.current) {
+          selectedMarkerRef.current.map = null;
+        }
         selectedMarkerRef.current = null;
-        window.removeEventListener('resize', resizeMap);
-        map.remove();
         mapRef.current = null;
+        markerLibraryRef.current = null;
+        setReadyMap((currentMap) =>
+          currentMap === createdMap ? null : currentMap,
+        );
+        container.replaceChildren();
       };
-    }, []);
+    }, [googleMapsApiKey, googleMapsMapId]);
 
     useEffect(() => {
-      const map = mapRef.current;
-      if (!map) return;
-      reportMarkersRef.current.forEach((marker) => marker.remove());
+      const map = readyMap;
+      const markerLibrary = markerLibraryRef.current;
+      if (!map || !markerLibrary) return;
+
+      clearMarkerEntries(reportMarkersRef.current);
       reportMarkersRef.current = visibleReports.map((report) => {
-        const marker = new maplibregl.Marker({
-          color: getIncidentColor(report.incident_type),
-          scale: report.id === selectedReportId ? 0.9 : 0.72,
-        })
-          .setLngLat([report.longitude, report.latitude])
-          .addTo(map);
-        const element = marker.getElement();
-        const selectReport = (event: Event) => {
-          event.stopPropagation();
-          reportSelectRef.current(report.id);
-        };
-        const selectReportFromKeyboard = (event: KeyboardEvent) => {
-          if (event.key !== 'Enter' && event.key !== ' ') return;
-          event.preventDefault();
-          selectReport(event);
-        };
-        element.classList.add('incident-report-marker');
-        element.dataset.selected =
-          report.id === selectedReportId ? 'true' : 'false';
-        element.setAttribute('role', 'button');
-        element.setAttribute('tabindex', '0');
+        const selected = report.id === selectedReportId;
+        const element = document.createElement('button');
+        element.type = 'button';
+        element.className = 'incident-report-marker';
+        element.dataset.selected = selected ? 'true' : 'false';
         element.setAttribute(
           'aria-label',
           `${getIncidentLabel(report.incident_type)} arızası: ${report.description}`,
         );
-        element.addEventListener('click', selectReport);
-        element.addEventListener('keydown', selectReportFromKeyboard);
-        return marker;
+
+        const pin = new markerLibrary.PinElement({
+          background: getIncidentColor(report.incident_type),
+          borderColor: '#ffffff',
+          glyphColor: '#ffffff',
+          scale: selected ? 1.15 : 0.95,
+        });
+        element.append(pin.element);
+
+        const handleClick = (event: Event) => {
+          event.stopPropagation();
+          reportSelectRef.current(report.id);
+        };
+        element.addEventListener('click', handleClick);
+
+        const marker = new markerLibrary.AdvancedMarkerElement({
+          map,
+          position: { lat: report.latitude, lng: report.longitude },
+          title: `${getIncidentLabel(report.incident_type)} arızası`,
+          content: element,
+          zIndex: selected ? 2 : 1,
+        });
+        return { element, handleClick, marker };
       });
 
       return () => {
-        reportMarkersRef.current.forEach((marker) => marker.remove());
+        clearMarkerEntries(reportMarkersRef.current);
         reportMarkersRef.current = [];
       };
-    }, [selectedReportId, visibleReports]);
+    }, [readyMap, selectedReportId, visibleReports]);
 
     useEffect(() => {
-      const map = mapRef.current;
-      if (!map) return;
-      map.getCanvas().style.cursor = selectingLocation ? 'crosshair' : '';
+      if (!containerRef.current) return;
+      containerRef.current.dataset.selecting = selectingLocation
+        ? 'true'
+        : 'false';
     }, [selectingLocation]);
 
     useEffect(() => {
-      const map = mapRef.current;
-      selectedMarkerRef.current?.remove();
+      const map = readyMap;
+      const markerLibrary = markerLibraryRef.current;
+      if (selectedMarkerRef.current) {
+        selectedMarkerRef.current.map = null;
+      }
       selectedMarkerRef.current = null;
-      if (!map || !selectedLocation) return;
+      if (!map || !markerLibrary || !selectedLocation) return;
 
       const markerNode = document.createElement('div');
-      markerNode.className =
-        'size-5 rounded-full border-[3px] border-white bg-terracotta shadow-lg';
-      selectedMarkerRef.current = new maplibregl.Marker({ element: markerNode })
-        .setLngLat([selectedLocation.lng, selectedLocation.lat])
-        .addTo(map);
-    }, [selectedLocation]);
+      markerNode.className = 'selected-location-marker';
+      markerNode.setAttribute('aria-label', 'Seçilen arıza konumu');
+      selectedMarkerRef.current = new markerLibrary.AdvancedMarkerElement({
+        map,
+        position: { lat: selectedLocation.lat, lng: selectedLocation.lng },
+        title: 'Seçilen arıza konumu',
+        content: markerNode,
+        zIndex: 3,
+      });
+
+      return () => {
+        if (selectedMarkerRef.current) {
+          selectedMarkerRef.current.map = null;
+        }
+        selectedMarkerRef.current = null;
+      };
+    }, [readyMap, selectedLocation]);
+
+    const status = !googleMapsApiKey
+      ? 'Google Maps API anahtarı gerekli. NEXT_PUBLIC_GOOGLE_MAPS_API_KEY değişkenini ekleyin.'
+      : loadError
+        ? 'Google Maps yüklenemedi. API anahtarını, alan adı kısıtlamalarını ve etkin API’yi kontrol edin.'
+        : !readyMap
+          ? 'Google Maps hazırlanıyor…'
+          : null;
 
     return (
       <div className="absolute inset-0 bg-mist">
@@ -225,6 +338,16 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           ref={containerRef}
           role="application"
         />
+        {status ? (
+          <div
+            className="pointer-events-none absolute inset-0 grid place-items-center bg-mist/90 px-6 text-center"
+            role={loadError ? 'alert' : 'status'}
+          >
+            <p className="max-w-md rounded-2xl border border-ink/10 bg-white px-5 py-4 text-sm font-semibold text-ink shadow-lg">
+              {status}
+            </p>
+          </div>
+        ) : null}
       </div>
     );
   },

@@ -1,96 +1,162 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MapCanvas } from '@/components/incident-map/map-canvas';
+import {
+  MapCanvas,
+  type MapCanvasHandle,
+} from '@/components/incident-map/map-canvas';
 import type { Report } from '@/types/report';
 
-const mapState = vi.hoisted(() => ({
-  mapClick: null as null | ((event: { lngLat: { lng: number; lat: number } }) => void),
-  mapOptions: null as null | Record<string, unknown>,
+const googleState = vi.hoisted(() => ({
+  importLibraryCalls: [] as string[],
+  mapClick: null as null | ((event: {
+    latLng: { lat: () => number; lng: () => number };
+  }) => void),
   mapContainer: null as HTMLElement | null,
+  mapOptions: null as null | Record<string, unknown>,
+  panTo: vi.fn(),
+  setOptions: vi.fn(),
+  setZoom: vi.fn(),
 }));
 
-vi.mock('maplibre-gl', () => {
+vi.mock('@googlemaps/js-api-loader', () => {
   class MockMap {
-    constructor(options: Record<string, unknown>) {
-      mapState.mapOptions = options;
-      const container = options.container;
-      if (container instanceof HTMLElement) {
-        container.classList.add('maplibregl-map');
-        mapState.mapContainer = container;
-      }
+    constructor(container: HTMLElement, options: Record<string, unknown>) {
+      googleState.mapContainer = container;
+      googleState.mapOptions = options;
+      container.classList.add('google-map-ready');
     }
 
-    on(
-      event: string,
-      layerOrHandler: string | (() => void),
-      maybeHandler?: () => void,
-    ) {
-      const handler =
-        typeof layerOrHandler === 'function' ? layerOrHandler : maybeHandler;
-      if (event === 'load') handler?.();
-      if (event === 'click' && typeof layerOrHandler === 'function') {
-        mapState.mapClick = layerOrHandler as typeof mapState.mapClick;
+    addListener(event: string, handler: (event?: unknown) => void) {
+      if (event === 'click') {
+        googleState.mapClick = handler as typeof googleState.mapClick;
       }
-      return this;
+      if (event === 'idle') handler();
+      return { remove: vi.fn() };
     }
 
-    getCanvas() {
-      return { style: { cursor: '' } };
+    panTo(point: unknown) {
+      googleState.panTo(point);
     }
-    flyTo() {}
-    resize() {}
-    remove() {}
+
+    setZoom(zoom: number) {
+      googleState.setZoom(zoom);
+    }
   }
 
-  class MockMarker {
-    private readonly element = document.createElement('div');
+  class MockPinElement {
+    element = document.createElement('span');
+  }
 
-    setLngLat() {
-      return this;
+  class MockAdvancedMarkerElement {
+    private content: HTMLElement | null;
+
+    constructor(options: {
+      content?: HTMLElement;
+      map?: MockMap;
+      position?: unknown;
+      title?: string;
+    }) {
+      this.content = options.content ?? null;
+      if (this.content) googleState.mapContainer?.append(this.content);
     }
-    addTo() {
-      mapState.mapContainer?.append(this.element);
-      return this;
+
+    set map(value: MockMap | null) {
+      if (value === null) this.content?.remove();
     }
-    getElement() {
-      return this.element;
-    }
-    remove() {}
   }
 
   return {
-    Map: MockMap,
-    Marker: MockMarker,
+    setOptions: googleState.setOptions,
+    importLibrary: vi.fn(async (library: string) => {
+      googleState.importLibraryCalls.push(library);
+      if (library === 'maps') return { Map: MockMap };
+      if (library === 'marker') {
+        return {
+          AdvancedMarkerElement: MockAdvancedMarkerElement,
+          PinElement: MockPinElement,
+        };
+      }
+      throw new Error(`Unexpected Google Maps library: ${library}`);
+    }),
   };
 });
 
-describe('MapCanvas event bridge', () => {
+const baseProps = {
+  reports: [],
+  filter: 'All' as const,
+  center: { lng: 36.2, lat: 36.2 },
+  selectedLocation: null,
+  selectedReportId: null,
+  onLocationSelect: vi.fn(),
+  onReportSelect: vi.fn(),
+  onMapReady: vi.fn(),
+  googleMapsApiKey: 'test-google-key',
+};
+
+describe('Google MapCanvas bridge', () => {
   beforeEach(() => {
-    mapState.mapClick = null;
-    mapState.mapOptions = null;
-    mapState.mapContainer = null;
+    googleState.importLibraryCalls = [];
+    googleState.mapClick = null;
+    googleState.mapContainer = null;
+    googleState.mapOptions = null;
+    googleState.panTo.mockReset();
+    googleState.setOptions.mockReset();
+    googleState.setZoom.mockReset();
+    baseProps.onLocationSelect.mockReset();
+    baseProps.onReportSelect.mockReset();
+    baseProps.onMapReady.mockReset();
   });
 
-  it('reads the latest selecting state from the initial map click handler', () => {
-    const onLocationSelect = vi.fn();
-    const props = {
-      reports: [],
-      filter: 'All' as const,
-      center: { lng: 36.2, lat: 36.2 },
-      selectedLocation: null,
-      selectedReportId: null,
-      onLocationSelect,
-      onReportSelect: vi.fn(),
-      onMapReady: vi.fn(),
-    };
+  it('loads Google Maps lazily with Turkish regional settings', async () => {
+    render(<MapCanvas {...baseProps} selectingLocation={false} />);
 
+    await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
+    expect(googleState.setOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: 'test-google-key',
+        language: 'tr',
+        region: 'TR',
+      }),
+    );
+    expect(googleState.importLibraryCalls).toEqual(['maps', 'marker']);
+    expect(googleState.mapOptions).toEqual(
+      expect.objectContaining({
+        center: { lat: 36.2, lng: 36.2 },
+        gestureHandling: 'greedy',
+        zoom: 11.5,
+      }),
+    );
+  });
+
+  it('shows an actionable setup message when the API key is missing', () => {
+    render(
+      <MapCanvas
+        {...baseProps}
+        googleMapsApiKey=""
+        selectingLocation={false}
+      />,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Google Maps API anahtarı gerekli',
+    );
+    expect(googleState.setOptions).not.toHaveBeenCalled();
+  });
+
+  it('reads the latest selection state from the initial map click handler', async () => {
+    const onLocationSelect = vi.fn();
+    const props = { ...baseProps, onLocationSelect };
     const { rerender } = render(
       <MapCanvas {...props} selectingLocation={false} />,
     );
+    await waitFor(() => expect(googleState.mapClick).not.toBeNull());
     rerender(<MapCanvas {...props} selectingLocation />);
 
     act(() => {
-      mapState.mapClick?.({ lngLat: { lng: 36.18, lat: 36.21 } });
+      googleState.mapClick?.({
+        latLng: { lat: () => 36.21, lng: () => 36.18 },
+      });
     });
 
     expect(onLocationSelect).toHaveBeenCalledWith({
@@ -99,72 +165,28 @@ describe('MapCanvas event bridge', () => {
     });
   });
 
-  it('loads keyless hosted CARTO tiles and keeps panning enabled', () => {
-    mapState.mapOptions = null;
-    const props = {
-      reports: [],
-      filter: 'All' as const,
-      center: { lng: 36.2, lat: 36.2 },
-      selectedLocation: null,
-      selectedReportId: null,
-      onLocationSelect: vi.fn(),
-      onReportSelect: vi.fn(),
-      onMapReady: vi.fn(),
-    };
-
-    render(<MapCanvas {...props} selectingLocation={false} />);
-
-    expect(mapState.mapOptions).toEqual(
-      expect.objectContaining({
-        dragPan: true,
-        style: expect.objectContaining({
-          version: 8,
-          sources: expect.objectContaining({
-            cartoVoyager: expect.objectContaining({
-              type: 'raster',
-              tiles: [
-                'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-              ],
-            }),
-          }),
-        }),
-      }),
-    );
-  });
-
-  it('keeps the MapLibre element inside an absolute viewport wrapper', () => {
-    const { getByRole } = render(
+  it('keeps imperative map navigation behavior', async () => {
+    const mapRef = createRef<MapCanvasHandle>();
+    render(
       <MapCanvas
-        center={{ lng: 36.2, lat: 36.2 }}
-        filter="All"
-        onLocationSelect={vi.fn()}
-        onReportSelect={vi.fn()}
-        reports={[]}
-        selectedLocation={null}
-        selectedReportId={null}
+        {...baseProps}
+        ref={mapRef}
         selectingLocation={false}
       />,
     );
+    await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
 
-    const mapElement = getByRole('application', {
-      name: 'Hatay arıza haritası',
+    act(() => mapRef.current?.flyTo({ lng: 36.18, lat: 36.21 }, 16));
+
+    expect(googleState.panTo).toHaveBeenCalledWith({
+      lng: 36.18,
+      lat: 36.21,
     });
-
-    expect(mapElement).toHaveClass('h-full', 'w-full');
-    expect(mapElement.parentElement).toHaveClass('absolute', 'inset-0');
+    expect(googleState.setZoom).toHaveBeenCalledWith(16);
   });
 
-  it('renders each report as a clickable marker independently from map sources', () => {
+  it('renders reports as accessible clickable advanced markers', async () => {
     const onReportSelect = vi.fn();
-    const props = {
-      center: { lng: 36.2, lat: 36.2 },
-      filter: 'All' as const,
-      onLocationSelect: vi.fn(),
-      onReportSelect,
-      selectedLocation: null,
-      selectedReportId: null,
-      selectingLocation: false,
-    };
     const report: Report = {
       id: 'water-1',
       latitude: 36.2067,
@@ -177,14 +199,83 @@ describe('MapCanvas event bridge', () => {
       created_at: '2026-07-31T07:00:00.000Z',
       updated_at: '2026-07-31T07:00:00.000Z',
     };
+    render(
+      <MapCanvas
+        {...baseProps}
+        onReportSelect={onReportSelect}
+        reports={[report]}
+        selectingLocation={false}
+      />,
+    );
 
-    render(<MapCanvas {...props} reports={[report]} />);
-
-    const marker = screen.getByRole('button', {
+    const marker = await screen.findByRole('button', {
       name: 'Su arızası: Su basıncı düşük.',
     });
     fireEvent.click(marker);
 
     expect(onReportSelect).toHaveBeenCalledWith('water-1');
+  });
+
+  it('shows the setup error when Google rejects authentication', async () => {
+    render(<MapCanvas {...baseProps} selectingLocation={false} />);
+    await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
+
+    act(() => {
+      (
+        window as typeof window & { gm_authFailure?: () => void }
+      ).gm_authFailure?.();
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Google Maps yüklenemedi',
+    );
+  });
+
+  it('reattaches report markers when the Map ID changes', async () => {
+    const report: Report = {
+      id: 'road-1',
+      latitude: 36.2067,
+      longitude: 36.2027,
+      incident_type: 'Road',
+      description: 'Yolda çukur var.',
+      photo_url: null,
+      status: 'OPEN',
+      confirmation_count: 1,
+      created_at: '2026-07-31T07:00:00.000Z',
+      updated_at: '2026-07-31T07:00:00.000Z',
+    };
+    const props = {
+      ...baseProps,
+      googleMapsMapId: 'map-one',
+      reports: [report],
+      selectingLocation: false,
+    };
+    const { rerender } = render(<MapCanvas {...props} />);
+    await screen.findByRole('button', { name: 'Yol arızası: Yolda çukur var.' });
+
+    rerender(<MapCanvas {...props} googleMapsMapId="map-two" />);
+
+    await waitFor(() =>
+      expect(googleState.mapOptions).toEqual(
+        expect.objectContaining({ mapId: 'map-two' }),
+      ),
+    );
+    expect(
+      await screen.findByRole('button', {
+        name: 'Yol arızası: Yolda çukur var.',
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the map inside the full viewport wrapper', () => {
+    const { getByRole } = render(
+      <MapCanvas {...baseProps} selectingLocation={false} />,
+    );
+
+    const mapElement = getByRole('application', {
+      name: 'Hatay arıza haritası',
+    });
+    expect(mapElement).toHaveClass('h-full', 'w-full');
+    expect(mapElement.parentElement).toHaveClass('absolute', 'inset-0');
   });
 });

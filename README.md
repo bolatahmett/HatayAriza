@@ -15,10 +15,10 @@ HatayAriza is a mobile-first community incident map for reporting infrastructure
 
 ## Tech Stack
 
-- Next.js 15 App Router
+- Next.js 16 App Router
 - TypeScript
 - TailwindCSS
-- MapLibre GL JS with hosted CARTO/OpenStreetMap tiles
+- Google Maps JavaScript API with Advanced Markers
 - Supabase
 
 ## Environment Variables
@@ -28,11 +28,16 @@ Create a .env.local file with:
 ```env
 NEXT_PUBLIC_SUPABASE_URL=your-supabase-url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
+NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=your-google-maps-api-key
+NEXT_PUBLIC_GOOGLE_MAP_ID=your-google-map-id
 ```
 
-The map does not require an API key. A Mapbox token is optional and is used
-only for full address search; without it, the app uses its built-in sample
-locations.
+Enable the Maps JavaScript API for the Google Cloud project. Restrict the API
+key to the production and localhost website origins and restrict its API scope
+to Maps JavaScript API. Create a JavaScript vector Map ID for Advanced Markers.
+
+A Mapbox token is optional and is used only for full address search; without
+it, the app uses its built-in sample locations.
 
 ## Supabase Setup
 
@@ -62,5 +67,6 @@ npm run dev
 
 1. Push the project to GitHub.
 2. Import the repository in Vercel.
-3. Add the environment variables above.
+3. Add the environment variables above. Include the Vercel domain in the
+   Google API key website restrictions.
 4. Deploy.
