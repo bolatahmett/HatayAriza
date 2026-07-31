@@ -74,6 +74,7 @@ button,
 }
 
 .incident-map-popup {
+  box-sizing: border-box;
   width: min(18rem, 72vw);
   padding: 0.25rem 0.125rem 0.125rem;
 }
@@ -112,7 +113,7 @@ button,
   }
 
   .incident-map-popup {
-    width: min(17rem, 74vw);
+    width: min(17rem, 60vw);
   }
 }
 

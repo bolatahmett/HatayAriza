@@ -1,7 +1,7 @@
 'use client';
 
 import { importLibrary, setOptions } from '@googlemaps/js-api-loader';
-import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   forwardRef,
@@ -167,6 +167,13 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       () => filterReports(reports, filter).filter((report) => report.status === 'OPEN'),
       [reports, filter],
     );
+    const selectedPopupReport = visibleReports.find(
+      (report) => report.id === selectedReportId,
+    );
+    const popupContent = useMemo(() => {
+      if (!selectedReportId || typeof document === 'undefined') return null;
+      return document.createElement('div');
+    }, [selectedReportId]);
 
     useEffect(() => {
       selectingRef.current = selectingLocation;
@@ -383,32 +390,22 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
     useEffect(() => {
       const map = readyMap;
       const mapsLibrary = mapsLibraryRef.current;
-      const report = visibleReports.find(
-        (item) => item.id === selectedReportId,
-      );
       const markerEntry = reportMarkersRef.current.find(
         (entry) => entry.reportId === selectedReportId,
       );
-      if (!map || !mapsLibrary || !report || !markerEntry) return;
-
-      const content = document.createElement('div');
-      const popupRoot = createRoot(content);
-      popupRoot.render(
-        <IncidentPopup
-          canDelete={ownedReportIds.includes(report.id)}
-          confirmed={confirmedReportIds.includes(report.id)}
-          confirmState={confirmState}
-          onDelete={(reportId) => deleteReportRef.current(reportId)}
-          onToggleConfirmation={(reportId) =>
-            toggleConfirmationRef.current(reportId)
-          }
-          report={report}
-        />,
-      );
+      if (
+        !map ||
+        !mapsLibrary ||
+        !selectedPopupReport ||
+        !markerEntry ||
+        !popupContent
+      ) {
+        return;
+      }
 
       const infoWindow = new mapsLibrary.InfoWindow({
-        ariaLabel: `${getIncidentMetadata(report.incident_type).label} arızası`,
-        content,
+        ariaLabel: `${getIncidentMetadata(selectedPopupReport.incident_type).label} arızası`,
+        content: popupContent,
       });
       const closeListener = infoWindow.addListener('closeclick', () => {
         reportSelectRef.current(null);
@@ -418,15 +415,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       return () => {
         closeListener.remove();
         infoWindow.close();
-        popupRoot.unmount();
       };
     }, [
-      confirmState,
-      confirmedReportIds,
-      ownedReportIds,
+      popupContent,
       readyMap,
       selectedReportId,
-      visibleReports,
+      selectedPopupReport,
     ]);
 
     useEffect(() => {
@@ -490,6 +484,23 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
             </p>
           </div>
         ) : null}
+        {popupContent && selectedPopupReport
+          ? createPortal(
+              <IncidentPopup
+                canDelete={ownedReportIds.includes(selectedPopupReport.id)}
+                confirmed={confirmedReportIds.includes(
+                  selectedPopupReport.id,
+                )}
+                confirmState={confirmState}
+                onDelete={(reportId) => deleteReportRef.current(reportId)}
+                onToggleConfirmation={(reportId) =>
+                  toggleConfirmationRef.current(reportId)
+                }
+                report={selectedPopupReport}
+              />,
+              popupContent,
+            )
+          : null}
       </div>
     );
   },

@@ -457,6 +457,39 @@ describe('Google MapCanvas bridge', () => {
     expect(onReportSelect).toHaveBeenLastCalledWith(null);
   });
 
+  it('updates popup action state without synchronously unmounting a nested React root', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const report: Report = {
+      id: 'water-popup-state',
+      latitude: 36.2067,
+      longitude: 36.2027,
+      incident_type: 'Water',
+      description: 'Su arızası sürüyor.',
+      photo_url: null,
+      status: 'OPEN',
+      confirmation_count: 3,
+      created_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    const props = {
+      ...baseProps,
+      reports: [report],
+      selectedReportId: report.id,
+      selectingLocation: false,
+    };
+
+    const { rerender } = render(<MapCanvas {...props} />);
+    await screen.findByRole('button', { name: 'Bu arıza devam ediyor' });
+
+    rerender(<MapCanvas {...props} confirmState="loading" />);
+    expect(await screen.findByRole('button', { name: 'Doğrulanıyor…' })).toBeDisabled();
+
+    expect(consoleError.mock.calls.flat().join(' ')).not.toContain(
+      'Attempted to synchronously unmount a root',
+    );
+    consoleError.mockRestore();
+  });
+
   it('shows the setup error when Google rejects authentication', async () => {
     render(<MapCanvas {...baseProps} selectingLocation={false} />);
     await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
