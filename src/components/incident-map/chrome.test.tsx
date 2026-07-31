@@ -1,13 +1,14 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { IncidentDiscoverySheet } from '@/components/incident-map/incident-discovery-sheet';
 import { IncidentFilters } from '@/components/incident-map/incident-filters';
 import { MapControls } from '@/components/incident-map/map-controls';
 import { MapHeader } from '@/components/incident-map/map-header';
 import { ReportPreviewSheet } from '@/components/incident-map/report-preview-sheet';
 import { StatusNotice } from '@/components/incident-map/status-notice';
-import type { Report } from '@/types/report';
+import type { IncidentType, Report } from '@/types/report';
 
 const report: Report = {
   id: 'road-1',
@@ -69,7 +70,94 @@ function ReportDetailHarness({
   );
 }
 
+function IncidentDiscoveryHarness({
+  onSelectReport,
+  onReport,
+}: {
+  onSelectReport: (report: Report) => void;
+  onReport: () => void;
+}) {
+  const [selectedType, setSelectedType] = useState<IncidentType | null>(null);
+  const discoveryReports: Report[] = [
+    report,
+    {
+      ...report,
+      id: 'water-low',
+      incident_type: 'Water',
+      description: 'Eski su arızası',
+      confirmation_count: 2,
+    },
+    {
+      ...report,
+      id: 'water-high',
+      incident_type: 'Water',
+      description: 'Çok doğrulanan su arızası',
+      confirmation_count: 8,
+    },
+    {
+      ...report,
+      id: 'resolved-water',
+      incident_type: 'Water',
+      description: 'Çözülen su arızası',
+      status: 'RESOLVED',
+    },
+  ];
+
+  return (
+    <IncidentDiscoverySheet
+      onBack={() => setSelectedType(null)}
+      onReport={onReport}
+      onSelectReport={onSelectReport}
+      onSelectType={setSelectedType}
+      reports={discoveryReports}
+      selectedReportId={null}
+      selectedType={selectedType}
+    />
+  );
+}
+
 describe('citizen map chrome', () => {
+  it('moves from open category counts to confirmation-ranked incidents and back', async () => {
+    const onReport = vi.fn();
+    const onSelectReport = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <IncidentDiscoveryHarness
+        onReport={onReport}
+        onSelectReport={onSelectReport}
+      />,
+    );
+
+    expect(
+      screen.getByRole('button', { name: 'Su, 2 arıza' }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Yol, 1 arıza' }),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Arıza Bildir' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Su, 2 arıza' }));
+
+    const list = screen.getByRole('list', { name: 'Su arızaları' });
+    const rows = within(list).getAllByRole('button');
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Çok doğrulanan su arızası'),
+      expect.stringContaining('Eski su arızası'),
+    ]);
+    expect(screen.queryByText('Çözülen su arızası')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Arıza Bildir' })).toBeVisible();
+
+    await user.click(rows[0]);
+    expect(onSelectReport).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'water-high' }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Türlere dön' }));
+    expect(
+      screen.getByRole('button', { name: 'Su, 2 arıza' }),
+    ).toBeVisible();
+  });
+
   it('renders the Turkish header and search affordance', () => {
     render(
       <MapHeader
