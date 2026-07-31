@@ -7,8 +7,10 @@ const isConfigured = Boolean(supabaseUrl && supabaseAnonKey && supabaseUrl !== '
 export const supabase = isConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
-        persistSession: false,
-        autoRefreshToken: false,
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
+        flowType: 'pkce',
       },
     })
   : null;
