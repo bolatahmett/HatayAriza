@@ -82,4 +82,53 @@ describe('report composer', () => {
       'Bildirim gönderilemedi. Lütfen tekrar deneyin.',
     );
   });
+
+  it('restores a newer saved draft exactly once without restoring a photo', async () => {
+    const user = userEvent.setup();
+    const props = {
+      error: null,
+      location: { lng: 36.2, lat: 36.2 },
+      onOpenChange: vi.fn(),
+      onSubmit: vi.fn(),
+      open: true,
+      submitting: false,
+    };
+    const { rerender } = render(
+      <ReportComposer
+        {...props}
+        restoredDraft={{
+          incidentType: 'Road',
+          description: 'Kaydedilmiş yol arızası',
+          location: props.location,
+          hadPhoto: true,
+          createdAt: 100,
+        }}
+      />,
+    );
+
+    expect(screen.getByLabelText('Arıza türü')).toHaveValue('Road');
+    expect(screen.getByLabelText('Açıklama')).toHaveValue(
+      'Kaydedilmiş yol arızası',
+    );
+    expect(screen.getByText('Fotoğraf seçin veya çekin')).toBeVisible();
+
+    await user.clear(screen.getByLabelText('Açıklama'));
+    await user.type(screen.getByLabelText('Açıklama'), 'Kullanıcının yeni metni');
+    rerender(
+      <ReportComposer
+        {...props}
+        restoredDraft={{
+          incidentType: 'Road',
+          description: 'Kaydedilmiş yol arızası',
+          location: props.location,
+          hadPhoto: true,
+          createdAt: 100,
+        }}
+      />,
+    );
+
+    expect(screen.getByLabelText('Açıklama')).toHaveValue(
+      'Kullanıcının yeni metni',
+    );
+  });
 });

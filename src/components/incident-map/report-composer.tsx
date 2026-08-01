@@ -8,8 +8,9 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { INCIDENT_FILTERS } from '@/lib/incident-metadata';
+import type { StoredReportDraft } from '@/lib/report-draft-session';
 import type { IncidentType } from '@/types/report';
 
 export type ReportDraft = {
@@ -25,6 +26,7 @@ type ReportComposerProps = {
   error: string | null;
   onOpenChange: (open: boolean) => void;
   onSubmit: (draft: ReportDraft) => Promise<void>;
+  restoredDraft?: StoredReportDraft | null;
 };
 
 export function ReportComposer({
@@ -34,11 +36,26 @@ export function ReportComposer({
   error,
   onOpenChange,
   onSubmit,
+  restoredDraft = null,
 }: ReportComposerProps) {
   const [incidentType, setIncidentType] = useState<IncidentType>('Water');
   const [description, setDescription] = useState('');
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [descriptionError, setDescriptionError] = useState<string | null>(null);
+  const appliedDraftCreatedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (
+      !restoredDraft ||
+      appliedDraftCreatedAtRef.current === restoredDraft.createdAt
+    ) {
+      return;
+    }
+    appliedDraftCreatedAtRef.current = restoredDraft.createdAt;
+    setIncidentType(restoredDraft.incidentType);
+    setDescription(restoredDraft.description);
+    setPhotoFile(null);
+  }, [restoredDraft]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

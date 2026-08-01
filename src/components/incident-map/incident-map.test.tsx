@@ -3,29 +3,33 @@ import { forwardRef, useImperativeHandle } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IncidentMap } from '@/components/incident-map';
+import type { AuthContextValue } from '@/components/auth/auth-provider';
 import type { Report } from '@/types/report';
 
 const mocks = vi.hoisted(() => ({
   fetchReports: vi.fn(),
+  fetchMyReportState: vi.fn(),
   createReport: vi.fn(),
   confirmReport: vi.fn(),
   unconfirmReport: vi.fn(),
   deleteReport: vi.fn(),
-  getConfirmedReportIds: vi.fn(),
-  getOwnedReportIds: vi.fn(),
   uploadReportPhoto: vi.fn(),
+  useAuth: vi.fn(),
+  signIn: vi.fn(),
+  signOut: vi.fn(),
+  consumePendingIntent: vi.fn(),
+  clearAuthReturnError: vi.fn(),
   flyTo: vi.fn(),
   searchPlaces: vi.fn(),
 }));
 
 vi.mock('@/lib/reports', () => ({
   fetchReports: mocks.fetchReports,
+  fetchMyReportState: mocks.fetchMyReportState,
   createReport: mocks.createReport,
   confirmReport: mocks.confirmReport,
   unconfirmReport: mocks.unconfirmReport,
   deleteReport: mocks.deleteReport,
-  getConfirmedReportIds: mocks.getConfirmedReportIds,
-  getOwnedReportIds: mocks.getOwnedReportIds,
   ReportActionError: class ReportActionError extends Error {
     constructor(
       public code: string,
@@ -34,6 +38,10 @@ vi.mock('@/lib/reports', () => ({
       super(message);
     }
   },
+}));
+
+vi.mock('@/components/auth/auth-provider', () => ({
+  useAuth: mocks.useAuth,
 }));
 
 vi.mock('@/lib/storage', () => ({
@@ -117,6 +125,24 @@ const seedReport: Report = {
   device_id: 'demo',
 };
 
+function authValue(
+  overrides: Partial<AuthContextValue> = {},
+): AuthContextValue {
+  return { ...baseAuthValue(), ...overrides };
+}
+
+function baseAuthValue(): AuthContextValue {
+  return {
+    status: 'authenticated' as const,
+    user: { id: 'account-1', email: 'citizen@example.com' },
+    authReturnFailed: false,
+    signIn: mocks.signIn,
+    signOut: mocks.signOut,
+    consumePendingIntent: mocks.consumePendingIntent,
+    clearAuthReturnError: mocks.clearAuthReturnError,
+  };
+}
+
 function setDesktopViewport(matches: boolean) {
   const changeListeners = new Set<(event: MediaQueryListEvent) => void>();
   const mediaQueryList = {
@@ -166,13 +192,21 @@ describe('IncidentMap citizen reporting flow', () => {
   beforeEach(() => {
     setDesktopViewport(true);
     localStorage.clear();
+    sessionStorage.clear();
     mocks.fetchReports.mockReset().mockResolvedValue([seedReport]);
     mocks.createReport.mockReset();
     mocks.confirmReport.mockReset();
     mocks.unconfirmReport.mockReset();
     mocks.deleteReport.mockReset();
-    mocks.getConfirmedReportIds.mockReset().mockReturnValue([]);
-    mocks.getOwnedReportIds.mockReset().mockReturnValue([]);
+    mocks.fetchMyReportState.mockReset().mockResolvedValue({
+      confirmedReportIds: [],
+      ownedReportIds: [],
+    });
+    mocks.signIn.mockReset().mockResolvedValue(undefined);
+    mocks.signOut.mockReset().mockResolvedValue(undefined);
+    mocks.consumePendingIntent.mockReset().mockReturnValue(null);
+    mocks.clearAuthReturnError.mockReset();
+    mocks.useAuth.mockReset().mockImplementation(() => authValue());
     mocks.uploadReportPhoto.mockReset();
     mocks.flyTo.mockReset();
     mocks.searchPlaces.mockReset().mockResolvedValue([]);
@@ -479,16 +513,13 @@ describe('IncidentMap citizen reporting flow', () => {
       screen.getByRole('button', { name: 'Doğrulamayı geri al' }),
     );
 
-    expect(mocks.unconfirmReport).toHaveBeenCalledWith(
-      seedReport.id,
-      expect.any(String),
-    );
+    expect(mocks.unconfirmReport).toHaveBeenCalledWith(seedReport.id);
     expect(screen.getByRole('status')).toHaveTextContent(
       'Doğrulama geri alındı.',
     );
   });
 
-  it('lets a citizen delete a report created on this device', async () => {
+  it('lets a citizen delete a report created by the account', async () => {
     const created: Report = {
       ...seedReport,
       id: 'created-owned',
@@ -518,10 +549,7 @@ describe('IncidentMap citizen reporting flow', () => {
     ).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Evet, kaydı sil' }));
 
-    expect(mocks.deleteReport).toHaveBeenCalledWith(
-      created.id,
-      expect.any(String),
-    );
+    expect(mocks.deleteReport).toHaveBeenCalledWith(created.id);
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Bildiriminiz silindi.',
     );
@@ -529,5 +557,251 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(
       screen.queryByRole('region', { name: 'Test arıza popup' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('gates an anonymous report and preserves the Google report intent', async () => {
+    mocks.useAuth.mockImplementation(() =>
+      authValue({ status: 'anonymous', user: null }),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+
+    expect(screen.getByRole('dialog', { name: 'Giriş yap' })).toBeVisible();
+    expect(
+      screen.queryByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Google ile devam et' }));
+    expect(mocks.signIn).toHaveBeenCalledWith('google', {
+      kind: 'report',
+      createdAt: expect.any(Number),
+    });
+  });
+
+  it('gates an anonymous confirmation and preserves the Apple target', async () => {
+    mocks.useAuth.mockImplementation(() =>
+      authValue({ status: 'anonymous', user: null }),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await user.click(screen.getByRole('button', { name: 'Apple ile devam et' }));
+
+    expect(mocks.signIn).toHaveBeenCalledWith('apple', {
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: expect.any(Number),
+    });
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unavailable authentication action inside the sheet without calling OAuth', async () => {
+    mocks.useAuth.mockImplementation(() =>
+      authValue({ status: 'unavailable', user: null }),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Giriş hizmeti şu anda kullanılamıyor.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Google ile devam et' }));
+    expect(mocks.signIn).not.toHaveBeenCalled();
+  });
+
+  it('resumes a pending confirmation once and focuses its popup', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    mocks.confirmReport.mockResolvedValue({
+      ...seedReport,
+      confirmation_count: 3,
+    });
+    render(<IncidentMap />);
+
+    await waitFor(() => expect(mocks.confirmReport).toHaveBeenCalledTimes(1));
+    expect(mocks.confirmReport).toHaveBeenCalledWith(seedReport.id);
+    expect(screen.getByRole('region', { name: 'Test arıza popup' })).toHaveTextContent(
+      seedReport.id,
+    );
+    expect(mocks.flyTo).toHaveBeenCalledWith({ lng: 36.2, lat: 36.2 }, 16);
+    expect(mocks.unconfirmReport).not.toHaveBeenCalled();
+  });
+
+  it('does not invert an already-confirmed resumed intent', async () => {
+    mocks.fetchMyReportState.mockResolvedValue({
+      confirmedReportIds: [seedReport.id],
+      ownedReportIds: [],
+    });
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    render(<IncidentMap />);
+
+    await waitFor(() => expect(mocks.consumePendingIntent).toHaveBeenCalledTimes(1));
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+    expect(mocks.unconfirmReport).not.toHaveBeenCalled();
+  });
+
+  it('drops a resumed confirmation when the report is no longer available', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: 'removed-report',
+      createdAt: Date.now(),
+    });
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bu arıza artık kullanılamıyor.',
+    );
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+    expect(mocks.unconfirmReport).not.toHaveBeenCalled();
+  });
+
+  it('waits for the new account relationship state before resuming', async () => {
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const view = render(<IncidentMap />);
+    await waitFor(() => expect(mocks.consumePendingIntent).toHaveBeenCalledTimes(1));
+
+    let resolveRelationship!: (value: {
+      confirmedReportIds: string[];
+      ownedReportIds: string[];
+    }) => void;
+    mocks.fetchMyReportState.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRelationship = resolve;
+        }),
+    );
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(2));
+    expect(mocks.consumePendingIntent).toHaveBeenCalledTimes(1);
+
+    resolveRelationship({
+      confirmedReportIds: [seedReport.id],
+      ownedReportIds: [],
+    });
+    await waitFor(() => expect(mocks.consumePendingIntent).toHaveBeenCalledTimes(2));
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+  });
+
+  it('uses account relationship state for delete visibility and clears it on sign-out', async () => {
+    mocks.fetchMyReportState.mockResolvedValue({
+      confirmedReportIds: [],
+      ownedReportIds: [seedReport.id],
+    });
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await openSelectedReport(user);
+    expect(await screen.findByRole('button', { name: 'Kaydı sil' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Çıkış yap' }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Kaydı sil' })).not.toBeInTheDocument(),
+    );
+    expect(mocks.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows callback failure without writing', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    mocks.useAuth.mockImplementation(() =>
+      authValue({
+        authReturnFailed: true,
+      }),
+    );
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Giriş tamamlanamadı. Lütfen tekrar deneyin.',
+    );
+    expect(mocks.clearAuthReturnError).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(1));
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+    expect(mocks.createReport).not.toHaveBeenCalled();
+  });
+
+  it('keeps the form when the daily report limit is reached', async () => {
+    mocks.createReport.mockRejectedValue(
+      Object.assign(new Error('limit'), { code: 'DAILY_REPORT_LIMIT' }),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    await user.type(screen.getByLabelText('Açıklama'), 'Günlük sınıra takılan arıza');
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Günlük arıza bildirim sınırına ulaştınız.',
+    );
+    expect(screen.getByLabelText('Açıklama')).toHaveValue(
+      'Günlük sınıra takılan arıza',
+    );
+  });
+
+  it('restores an expired-session draft and asks for photo re-selection after OAuth', async () => {
+    mocks.uploadReportPhoto.mockRejectedValue(
+      Object.assign(new Error('expired'), { code: 'AUTH_REQUIRED' }),
+    );
+    const user = userEvent.setup();
+    const firstRender = render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    await user.selectOptions(screen.getByLabelText('Arıza türü'), 'Road');
+    await user.type(screen.getByLabelText('Açıklama'), 'Oturum sonrası yol arızası');
+    await user.upload(
+      screen.getByLabelText('Fotoğraf ekle (isteğe bağlı)'),
+      new File(['photo'], 'road.jpg', { type: 'image/jpeg' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    expect(await screen.findByRole('dialog', { name: 'Giriş yap' })).toBeVisible();
+    expect(mocks.uploadReportPhoto).toHaveBeenCalledWith(expect.any(File));
+    expect(mocks.createReport).not.toHaveBeenCalled();
+    firstRender.unmount();
+
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'report',
+      createdAt: Date.now(),
+    });
+    render(<IncidentMap />);
+
+    expect(
+      await screen.findByRole('dialog', { name: 'Arıza detayları' }),
+    ).toBeVisible();
+    expect(screen.getByLabelText('Arıza türü')).toHaveValue('Road');
+    expect(screen.getByLabelText('Açıklama')).toHaveValue(
+      'Oturum sonrası yol arızası',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Güvenlik nedeniyle fotoğrafı yeniden seçmeniz gerekiyor.',
+    );
+    expect(screen.getByText('Fotoğraf seçin veya çekin')).toBeVisible();
+    expect(mocks.flyTo).toHaveBeenCalledWith({ lng: 36.2, lat: 36.2 }, 16);
   });
 });

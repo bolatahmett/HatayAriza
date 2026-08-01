@@ -2,6 +2,9 @@
 
 import { MapPin } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AccountControl } from '@/components/auth/account-control';
+import { AuthSheet } from '@/components/auth/auth-sheet';
+import { useAuth } from '@/components/auth/auth-provider';
 import { DeleteReportDialog } from '@/components/incident-map/delete-report-dialog';
 import { IncidentDiscoverySheet } from '@/components/incident-map/incident-discovery-sheet';
 import {
@@ -27,11 +30,17 @@ import {
   confirmReport,
   createReport,
   deleteReport,
+  fetchMyReportState,
   fetchReports,
-  getConfirmedReportIds,
-  getOwnedReportIds,
+  ReportActionError,
   unconfirmReport,
 } from '@/lib/reports';
+import type { AuthProviderName, PendingAuthIntent } from '@/lib/auth-intent';
+import {
+  consumeReportDraft,
+  saveReportDraft,
+  type StoredReportDraft,
+} from '@/lib/report-draft-session';
 import { uploadReportPhoto } from '@/lib/storage';
 import { supabase } from '@/lib/supabase';
 import type { IncidentType, Report } from '@/types/report';
@@ -43,14 +52,30 @@ const REPORT_FOCUS_ZOOM = 16;
 export function IncidentMap() {
   const mapRef = useRef<MapCanvasHandle | null>(null);
   const searchPreferenceSetRef = useRef(false);
-  const [deviceId] = useState(getDeviceId);
+  const resumedUserRef = useRef<string | null>(null);
+  const relationshipUserRef = useRef<string | null>(null);
+  const {
+    status: authStatus,
+    user,
+    authReturnFailed,
+    signIn,
+    signOut,
+    consumePendingIntent,
+    clearAuthReturnError,
+  } = useAuth();
+  const authUserId = user?.id;
   const [reports, setReports] = useState<Report[]>([]);
-  const [confirmedReportIds, setConfirmedReportIds] = useState<string[]>(() =>
-    getConfirmedReportIds(deviceId),
-  );
-  const [ownedReportIds, setOwnedReportIds] = useState<string[]>(() =>
-    getOwnedReportIds(deviceId),
-  );
+  const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [confirmedReportIds, setConfirmedReportIds] = useState<string[]>([]);
+  const [ownedReportIds, setOwnedReportIds] = useState<string[]>([]);
+  const [relationshipStateLoaded, setRelationshipStateLoaded] = useState(false);
+  const [authSheetOpen, setAuthSheetOpen] = useState(false);
+  const [authIntent, setAuthIntent] = useState<PendingAuthIntent | null>(null);
+  const [pendingProvider, setPendingProvider] =
+    useState<AuthProviderName | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [restoredDraft, setRestoredDraft] =
+    useState<StoredReportDraft | null>(null);
   const [selectedIncidentType, setSelectedIncidentType] =
     useState<IncidentType | null>(null);
   const [center, setCenter] = useState<MapPoint>(HATAY_CENTER);
@@ -112,11 +137,73 @@ export function IncidentMap() {
           tone: 'error',
           message: 'Arıza kayıtları yüklenemedi. Lütfen tekrar deneyin.',
         });
+      })
+      .finally(() => {
+        if (active) setReportsLoaded(true);
       });
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (authStatus !== 'authenticated' || !authUserId) {
+      resumedUserRef.current = null;
+      relationshipUserRef.current = null;
+      queueMicrotask(() => {
+        if (!active) return;
+        setConfirmedReportIds([]);
+        setOwnedReportIds([]);
+        setRelationshipStateLoaded(authStatus !== 'loading');
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    relationshipUserRef.current = null;
+    queueMicrotask(() => {
+      if (active) setRelationshipStateLoaded(false);
+    });
+    void fetchMyReportState()
+      .then((state) => {
+        if (!active) return;
+        setConfirmedReportIds(state.confirmedReportIds);
+        setOwnedReportIds(state.ownedReportIds);
+      })
+      .catch(() => {
+        if (!active) return;
+        setConfirmedReportIds([]);
+        setOwnedReportIds([]);
+        setNotice({
+          tone: 'error',
+          message: 'Hesap bilgileri yüklenemedi. Lütfen tekrar deneyin.',
+        });
+      })
+      .finally(() => {
+        if (active) {
+          relationshipUserRef.current = authUserId;
+          setRelationshipStateLoaded(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [authStatus, authUserId]);
+
+  useEffect(() => {
+    if (!authReturnFailed) return;
+    consumePendingIntent();
+    resumedUserRef.current = authUserId ?? null;
+    queueMicrotask(() => {
+      setNotice({
+        tone: 'error',
+        message: 'Giriş tamamlanamadı. Lütfen tekrar deneyin.',
+      });
+      clearAuthReturnError();
+    });
+  }, [authReturnFailed, authUserId, clearAuthReturnError, consumePendingIntent]);
 
   useEffect(() => {
     const client = supabase;
@@ -164,6 +251,56 @@ export function IncidentMap() {
       tone: 'info',
       message: 'Haritada arızanın olduğu noktaya dokunun.',
     });
+  }
+
+  function requestStartReport() {
+    if (authStatus !== 'authenticated') {
+      openAuthSheet({ kind: 'report', createdAt: Date.now() });
+      return;
+    }
+    startReport();
+  }
+
+  function openAuthSheet(intent: PendingAuthIntent) {
+    setAuthIntent(intent);
+    setAuthError(
+      authStatus === 'unavailable'
+        ? 'Giriş hizmeti şu anda kullanılamıyor.'
+        : null,
+    );
+    setAuthSheetOpen(true);
+  }
+
+  async function chooseAuthProvider(provider: AuthProviderName) {
+    if (!authIntent) return;
+    if (authStatus === 'unavailable') {
+      setAuthError('Giriş hizmeti şu anda kullanılamıyor.');
+      return;
+    }
+    if (authStatus === 'loading') {
+      setAuthError('Hesap durumu yükleniyor. Lütfen bekleyin.');
+      return;
+    }
+    setPendingProvider(provider);
+    setAuthError(null);
+    try {
+      await signIn(provider, authIntent);
+    } catch {
+      setAuthError('Giriş başlatılamadı. Lütfen tekrar deneyin.');
+      setPendingProvider(null);
+    }
+  }
+
+  async function signOutAccount() {
+    try {
+      await signOut();
+    } finally {
+      setConfirmedReportIds([]);
+      setOwnedReportIds([]);
+      setAuthIntent(null);
+      setAuthSheetOpen(false);
+      setRestoredDraft(null);
+    }
   }
 
   function selectLocation(location: MapPoint) {
@@ -215,12 +352,19 @@ export function IncidentMap() {
 
   async function submitReport(draft: ReportDraft) {
     if (!selectedLocation) return;
+    if (!user) {
+      preserveDraftAndRequestAuth(draft);
+      throw new ReportActionError(
+        'AUTH_REQUIRED',
+        'Arıza bildirmek için yeniden giriş yapmalısınız.',
+      );
+    }
     setSubmitting(true);
     setComposerError(null);
 
     try {
       const photoUrl = draft.photoFile
-        ? await uploadReportPhoto(draft.photoFile, deviceId)
+        ? await uploadReportPhoto(draft.photoFile)
         : null;
       const created = await createReport({
         latitude: selectedLocation.lat,
@@ -229,7 +373,6 @@ export function IncidentMap() {
         description: draft.description,
         photo_url: photoUrl,
         status: 'OPEN',
-        device_id: deviceId,
         confirmation_count: 0,
       });
 
@@ -247,23 +390,45 @@ export function IncidentMap() {
       setComposerOpen(false);
       setNotice({ tone: 'success', message: 'Bildiriminiz alındı.' });
     } catch (error) {
-      setComposerError(
-        'Bildirim gönderilemedi. Lütfen tekrar deneyin.',
-      );
+      const code = getErrorCode(error);
+      if (code === 'AUTH_REQUIRED') {
+        preserveDraftAndRequestAuth(draft);
+        setComposerError('Arıza bildirmek için yeniden giriş yapmalısınız.');
+      } else if (code === 'DAILY_REPORT_LIMIT') {
+        setComposerError('Günlük arıza bildirim sınırına ulaştınız.');
+      } else {
+        setComposerError('Bildirim gönderilemedi. Lütfen tekrar deneyin.');
+      }
       throw error;
     } finally {
       setSubmitting(false);
     }
   }
 
+  function preserveDraftAndRequestAuth(draft: ReportDraft) {
+    if (!selectedLocation) return;
+    saveReportDraft(window.sessionStorage, {
+      incidentType: draft.incidentType,
+      description: draft.description,
+      location: selectedLocation,
+      hadPhoto: Boolean(draft.photoFile),
+      createdAt: Date.now(),
+    });
+    openAuthSheet({ kind: 'report', createdAt: Date.now() });
+  }
+
   async function toggleSelectedReportConfirmation(reportId: string) {
+    if (authStatus !== 'authenticated') {
+      openAuthSheet({ kind: 'confirm', reportId, createdAt: Date.now() });
+      return;
+    }
     const alreadyConfirmed = confirmedReportIds.includes(reportId);
     setConfirmState('loading');
     setNotice(null);
     try {
       const updated = alreadyConfirmed
-        ? await unconfirmReport(reportId, deviceId)
-        : await confirmReport(reportId, deviceId);
+        ? await unconfirmReport(reportId)
+        : await confirmReport(reportId);
       setReports((current) =>
         current.map((report) => (report.id === reportId ? updated : report)),
       );
@@ -293,9 +458,41 @@ export function IncidentMap() {
             ? 'Bu bildirimi daha önce doğruladınız.'
             : code === 'NOT_CONFIRMED'
               ? 'Bu doğrulama zaten geri alınmış.'
-            : code === 'DAILY_LIMIT'
+              : code === 'DAILY_LIMIT'
               ? 'Bugünkü doğrulama sınırına ulaştınız.'
+              : code === 'AUTH_REQUIRED'
+                ? 'Doğrulamak için yeniden giriş yapmalısınız.'
               : 'Doğrulama gönderilemedi. Lütfen tekrar deneyin.',
+      });
+      if (code === 'AUTH_REQUIRED') {
+        openAuthSheet({ kind: 'confirm', reportId, createdAt: Date.now() });
+      }
+    }
+  }
+
+  async function resumeConfirmation(report: Report) {
+    setConfirmState('loading');
+    try {
+      const updated = await confirmReport(report.id);
+      setReports((current) =>
+        current.map((item) => (item.id === report.id ? updated : item)),
+      );
+      setConfirmedReportIds((current) =>
+        current.includes(report.id) ? current : [...current, report.id],
+      );
+      setConfirmState('success');
+      setNotice({
+        tone: 'success',
+        message: 'Bildirim doğrulandı. Teşekkürler.',
+      });
+    } catch (error) {
+      setConfirmState('error');
+      setNotice({
+        tone: 'error',
+        message:
+          getErrorCode(error) === 'ALREADY_CONFIRMED'
+            ? 'Bu bildirimi daha önce doğruladınız.'
+            : 'Doğrulama gönderilemedi. Lütfen tekrar deneyin.',
       });
     }
   }
@@ -305,7 +502,7 @@ export function IncidentMap() {
     setDeleting(true);
     setNotice(null);
     try {
-      await deleteReport(reportPendingDeletion, deviceId);
+      await deleteReport(reportPendingDeletion);
       const nextReports = reports.filter(
         (report) => report.id !== reportPendingDeletion,
       );
@@ -342,6 +539,82 @@ export function IncidentMap() {
       setDeleting(false);
     }
   }
+
+  useEffect(() => {
+    if (
+      authStatus !== 'authenticated' ||
+      !authUserId ||
+      !reportsLoaded ||
+      !relationshipStateLoaded ||
+      relationshipUserRef.current !== authUserId ||
+      resumedUserRef.current === authUserId
+    ) {
+      return;
+    }
+
+    resumedUserRef.current = authUserId;
+    const intent = consumePendingIntent();
+    if (!intent) return;
+    const draft =
+      intent.kind === 'report'
+        ? consumeReportDraft(window.sessionStorage)
+        : null;
+    const report =
+      intent.kind === 'confirm'
+        ? reports.find((item) => item.id === intent.reportId)
+        : null;
+    const alreadyConfirmed = report
+      ? confirmedReportIds.includes(report.id)
+      : false;
+
+    queueMicrotask(() => {
+      setAuthSheetOpen(false);
+      setAuthIntent(null);
+      setPendingProvider(null);
+
+      if (intent.kind === 'report') {
+        if (!draft) {
+          startReport();
+          return;
+        }
+        setRestoredDraft(draft);
+        setSelectedLocation(draft.location);
+        setCenter(draft.location);
+        setSelectingLocation(false);
+        setComposerError(null);
+        setComposerOpen(true);
+        mapRef.current?.flyTo(draft.location, REPORT_FOCUS_ZOOM);
+        setNotice(
+          draft.hadPhoto
+            ? {
+                tone: 'warning',
+                message:
+                  'Güvenlik nedeniyle fotoğrafı yeniden seçmeniz gerekiyor.',
+              }
+            : null,
+        );
+        return;
+      }
+
+      if (!report || report.status !== 'OPEN') {
+        setNotice({ tone: 'error', message: 'Bu arıza artık kullanılamıyor.' });
+        return;
+      }
+      setSelectedIncidentType(report.incident_type);
+      setSelectedReportId(report.id);
+      setConfirmState('idle');
+      focusReport(report);
+      if (!alreadyConfirmed) void resumeConfirmation(report);
+    });
+  }, [
+    authUserId,
+    authStatus,
+    confirmedReportIds,
+    consumePendingIntent,
+    relationshipStateLoaded,
+    reports,
+    reportsLoaded,
+  ]);
 
   function locateCitizen() {
     if (!navigator.geolocation) {
@@ -468,10 +741,18 @@ export function IncidentMap() {
         </div>
 
         <div className="pointer-events-auto mt-3 flex items-center justify-end md:max-w-[27rem]">
-          <MapControls
-            isLocating={isLocating}
-            onLocate={locateCitizen}
-          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <AccountControl
+              email={user?.email}
+              onSignIn={requestStartReport}
+              onSignOut={() => void signOutAccount()}
+              status={authStatus}
+            />
+            <MapControls
+              isLocating={isLocating}
+              onLocate={locateCitizen}
+            />
+          </div>
         </div>
 
         <div className="pointer-events-auto mt-2 md:max-w-[27rem]">
@@ -485,7 +766,7 @@ export function IncidentMap() {
             setSelectedIncidentType(null);
             setSelectedReportId(null);
           }}
-          onReport={startReport}
+          onReport={requestStartReport}
           onSelectReport={selectReportFromList}
           onSelectType={(type) => {
             setSelectedIncidentType(type);
@@ -508,8 +789,22 @@ export function IncidentMap() {
         }}
         onSubmit={submitReport}
         open={composerOpen}
+        restoredDraft={restoredDraft}
         submitting={submitting}
       />
+
+      {authIntent ? (
+        <AuthSheet
+          error={authError}
+          intent={authIntent}
+          onOpenChange={(open) => {
+            if (!pendingProvider) setAuthSheetOpen(open);
+          }}
+          onProvider={(provider) => void chooseAuthProvider(provider)}
+          open={authSheetOpen}
+          pendingProvider={pendingProvider}
+        />
+      ) : null}
 
       <DeleteReportDialog
         deleting={deleting}
@@ -521,32 +816,6 @@ export function IncidentMap() {
       />
     </div>
   );
-}
-
-function getDeviceId() {
-  const key = 'hatayariza-device-id';
-  try {
-    const existing = window.localStorage.getItem(key);
-    if (existing) return existing;
-    const nextId = createUuid();
-    window.localStorage.setItem(key, nextId);
-    return nextId;
-  } catch {
-    return createUuid();
-  }
-}
-
-function createUuid() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  return [...bytes]
-    .map((byte, index) => {
-      const separator = [4, 6, 8, 10].includes(index) ? '-' : '';
-      return `${separator}${byte.toString(16).padStart(2, '0')}`;
-    })
-    .join('');
 }
 
 function getErrorCode(error: unknown) {
