@@ -65,6 +65,8 @@ export function IncidentMap() {
     clearAuthReturnError,
   } = useAuth();
   const authUserId = user?.id;
+  const currentAuthUserIdRef = useRef<string | null>(authUserId ?? null);
+  currentAuthUserIdRef.current = authUserId ?? null;
   const [reports, setReports] = useState<Report[]>([]);
   const [reportsLoadSucceeded, setReportsLoadSucceeded] = useState(false);
   const [confirmedReportIds, setConfirmedReportIds] = useState<string[]>([]);
@@ -455,10 +457,16 @@ export function IncidentMap() {
   }
 
   async function toggleSelectedReportConfirmation(reportId: string) {
-    if (authStatus !== 'authenticated') {
+    if (authStatus !== 'authenticated' || !authUserId) {
       openAuthSheet({ kind: 'confirm', reportId, createdAt: Date.now() });
       return;
     }
+    const actionUserId = authUserId;
+    const actionRelationshipUserId = relationshipUserRef.current;
+    const actionStillCurrent = () =>
+      currentAuthUserIdRef.current === actionUserId &&
+      actionRelationshipUserId === actionUserId &&
+      relationshipUserRef.current === actionRelationshipUserId;
     const alreadyConfirmed = activeConfirmedReportIds.includes(reportId);
     setConfirmState('loading');
     setNotice(null);
@@ -469,6 +477,7 @@ export function IncidentMap() {
       setReports((current) =>
         current.map((report) => (report.id === reportId ? updated : report)),
       );
+      if (!actionStillCurrent()) return;
       setConfirmState('success');
       setConfirmedReportIds((current) =>
         alreadyConfirmed
@@ -486,6 +495,7 @@ export function IncidentMap() {
             },
       );
     } catch (error) {
+      if (!actionStillCurrent()) return;
       setConfirmState('error');
       const code = getErrorCode(error);
       setNotice({
@@ -507,13 +517,22 @@ export function IncidentMap() {
     }
   }
 
-  const resumeConfirmation = useCallback(async (report: Report) => {
+  const resumeConfirmation = useCallback(async (
+    report: Report,
+    actionUserId: string,
+    actionRelationshipUserId: string | null,
+  ) => {
+    const actionStillCurrent = () =>
+      currentAuthUserIdRef.current === actionUserId &&
+      actionRelationshipUserId === actionUserId &&
+      relationshipUserRef.current === actionRelationshipUserId;
     setConfirmState('loading');
     try {
       const updated = await confirmReport(report.id);
       setReports((current) =>
         current.map((item) => (item.id === report.id ? updated : item)),
       );
+      if (!actionStillCurrent()) return;
       setConfirmedReportIds((current) =>
         current.includes(report.id) ? current : [...current, report.id],
       );
@@ -523,6 +542,7 @@ export function IncidentMap() {
         message: 'Bildirim doğrulandı. Teşekkürler.',
       });
     } catch (error) {
+      if (!actionStillCurrent()) return;
       const code = getErrorCode(error);
       if (code === 'ALREADY_CONFIRMED') {
         setConfirmedReportIds((current) =>
@@ -675,7 +695,13 @@ export function IncidentMap() {
       setSelectedReportId(report.id);
       setConfirmState('idle');
       focusReport(report);
-      if (!alreadyConfirmed) void resumeConfirmation(report);
+      if (!alreadyConfirmed) {
+        void resumeConfirmation(
+          report,
+          authUserId,
+          relationshipUserRef.current,
+        );
+      }
     });
   }, [
     authUserId,

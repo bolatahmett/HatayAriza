@@ -883,6 +883,147 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(mocks.deleteReport).not.toHaveBeenCalled();
   });
 
+  it('does not apply account A confirm completion to account B relationships', async () => {
+    mocks.fetchMyReportState
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] })
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] });
+    let resolveConfirm!: (report: Report) => void;
+    mocks.confirmReport.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve;
+        }),
+    );
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      resolveConfirm({ ...seedReport, confirmation_count: 3 });
+    });
+
+    expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Doğrulamayı geri al' })).not.toBeInTheDocument();
+  });
+
+  it('does not apply account A unconfirm completion to account B relationships', async () => {
+    mocks.fetchMyReportState
+      .mockResolvedValueOnce({
+        confirmedReportIds: [seedReport.id],
+        ownedReportIds: [],
+      })
+      .mockResolvedValueOnce({
+        confirmedReportIds: [seedReport.id],
+        ownedReportIds: [],
+      });
+    let resolveUnconfirm!: (report: Report) => void;
+    mocks.unconfirmReport.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUnconfirm = resolve;
+        }),
+    );
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(await screen.findByRole('button', { name: 'Doğrulamayı geri al' }));
+
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+    await screen.findByRole('button', { name: 'Doğrulamayı geri al' });
+    await act(async () => {
+      resolveUnconfirm(seedReport);
+    });
+
+    expect(screen.getByRole('button', { name: 'Doğrulamayı geri al' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Bu arıza devam ediyor' })).not.toBeInTheDocument();
+  });
+
+  it('does not apply account A resumed confirm success to account B relationships', async () => {
+    mocks.fetchMyReportState
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] })
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] });
+    mocks.consumePendingIntent
+      .mockReturnValueOnce({
+        kind: 'confirm',
+        reportId: seedReport.id,
+        createdAt: Date.now(),
+      })
+      .mockReturnValue(null);
+    let resolveConfirm!: (report: Report) => void;
+    mocks.confirmReport.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve;
+        }),
+    );
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const view = render(<IncidentMap />);
+    await waitFor(() => expect(mocks.confirmReport).toHaveBeenCalledTimes(1));
+
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      resolveConfirm({ ...seedReport, confirmation_count: 3 });
+    });
+
+    expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeVisible();
+  });
+
+  it('does not reconcile account A resumed duplicate into account B relationships', async () => {
+    mocks.fetchMyReportState
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] })
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] });
+    mocks.consumePendingIntent
+      .mockReturnValueOnce({
+        kind: 'confirm',
+        reportId: seedReport.id,
+        createdAt: Date.now(),
+      })
+      .mockReturnValue(null);
+    let rejectConfirm!: (error: Error) => void;
+    mocks.confirmReport.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectConfirm = reject;
+        }),
+    );
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const view = render(<IncidentMap />);
+    await waitFor(() => expect(mocks.confirmReport).toHaveBeenCalledTimes(1));
+
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      rejectConfirm(
+        Object.assign(new Error('duplicate'), { code: 'ALREADY_CONFIRMED' }),
+      );
+    });
+
+    expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Doğrulamayı geri al' })).not.toBeInTheDocument();
+  });
+
   it('keeps a pending confirmation unconsumed when public reports fail to load', async () => {
     mocks.fetchReports.mockRejectedValue(new Error('offline'));
     mocks.consumePendingIntent.mockReturnValue({
