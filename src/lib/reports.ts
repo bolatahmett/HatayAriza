@@ -1,20 +1,17 @@
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { readStorageJson, writeStorageJson } from '@/lib/safe-storage';
-import type { Report, ReportInsert, ReportStatus } from '@/types/report';
+import type { MyReportState, Report, ReportInsert } from '@/types/report';
 
 const TABLE = 'reports';
 const STORAGE_KEY = 'hatayariza-reports-v1';
-const CONFIRMED_STORAGE_KEY = 'hatayariza-confirmed-reports-v2';
-const DAILY_CONFIRMATION_STORAGE_KEY = 'hatayariza-confirmation-daily-v2';
-const CONFIRMATION_DATE_STORAGE_KEY = 'hatayariza-confirmation-dates-v2';
-const OWNED_REPORTS_STORAGE_KEY = 'hatayariza-owned-reports-v1';
-const DAILY_CONFIRMATION_LIMIT = 50;
-const PUBLIC_REPORT_COLUMNS =
+export const PUBLIC_REPORT_COLUMNS =
   'id,latitude,longitude,incident_type,description,photo_url,status,confirmation_count,created_at,updated_at';
 
 export type ReportActionErrorCode =
+  | 'AUTH_REQUIRED'
   | 'ALREADY_CONFIRMED'
   | 'DAILY_LIMIT'
+  | 'DAILY_REPORT_LIMIT'
   | 'NOT_FOUND'
   | 'NOT_CONFIRMED'
   | 'FORBIDDEN'
@@ -83,24 +80,24 @@ function readLocalReports(): Report[] {
     [],
     Array.isArray,
   );
-  if (reports.length > 0) {
-    return reports;
-  }
+  if (reports.length > 0) return reports;
 
   const seeded = getSeedReports();
-  writeLocalReports(seeded);
+  writeStorageJson(window.localStorage, STORAGE_KEY, seeded);
   return seeded;
 }
 
-function writeLocalReports(reports: Report[]): boolean {
-  if (typeof window === 'undefined') return false;
-  return writeStorageJson(window.localStorage, STORAGE_KEY, reports);
+function requireAuthenticatedBackend(): void {
+  if (!isSupabaseConfigured() || !supabase) {
+    throw new ReportActionError(
+      'AUTH_REQUIRED',
+      'Bu işlem için Google veya Apple hesabınızla giriş yapmalısınız.',
+    );
+  }
 }
 
 export async function fetchReports(): Promise<Report[]> {
-  if (!isSupabaseConfigured() || !supabase) {
-    return readLocalReports();
-  }
+  if (!isSupabaseConfigured() || !supabase) return readLocalReports();
 
   const { data, error } = await supabase
     .from(TABLE)
@@ -111,308 +108,111 @@ export async function fetchReports(): Promise<Report[]> {
 }
 
 export async function createReport(payload: ReportInsert): Promise<Report> {
-  if (!isSupabaseConfigured() || !supabase) {
-    const created: Report = {
-      id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}`,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      confirmation_count: Number(payload.confirmation_count ?? 0),
-      ...payload,
-    } as Report;
-    const nextReports = [created, ...readLocalReports()];
-    if (!writeLocalReports(nextReports)) {
-      throw new ReportActionError(
-        'NETWORK',
-        'Bildirim bu cihazda saklanamadı.',
-      );
-    }
-    markOwnedReport(payload.device_id, created.id);
-    return created;
-  }
+  requireAuthenticatedBackend();
 
-  const { data, error } = await supabase
+  const { data, error } = await supabase!
     .from(TABLE)
     .insert(payload)
     .select(PUBLIC_REPORT_COLUMNS)
     .single();
-  if (error) throw error;
-  markOwnedReport(payload.device_id, data.id);
+  if (error) throw mapCreateError(error);
   return data as Report;
 }
 
-export async function confirmReport(
-  reportId: string,
-  deviceId: string,
-): Promise<Report> {
-  if (!isSupabaseConfigured() || !supabase) {
-    const reports = readLocalReports();
-    const report = reports.find((item) => item.id === reportId);
-    if (!report) {
-      throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
-    }
+export async function confirmReport(reportId: string): Promise<Report> {
+  requireAuthenticatedBackend();
 
-    const confirmedByDevice = readStorageJson<Record<string, string[]>>(
-      window.localStorage,
-      CONFIRMED_STORAGE_KEY,
-      {},
-      isStringArrayRecord,
-    );
-    const deviceConfirmations = confirmedByDevice[deviceId] ?? [];
-    if (deviceConfirmations.includes(reportId)) {
-      throw new ReportActionError(
-        'ALREADY_CONFIRMED',
-        'Bu arızayı daha önce onayladınız.',
-      );
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    const dailyKey = `${deviceId}:${today}`;
-    const dailyConfirmations = readStorageJson<Record<string, number>>(
-      window.localStorage,
-      DAILY_CONFIRMATION_STORAGE_KEY,
-      {},
-      isNumberRecord,
-    );
-    if ((dailyConfirmations[dailyKey] ?? 0) >= DAILY_CONFIRMATION_LIMIT) {
-      throw new ReportActionError(
-        'DAILY_LIMIT',
-        'Günlük onay sınırına ulaştınız.',
-      );
-    }
-
-    const updated: Report = {
-      ...report,
-      confirmation_count: report.confirmation_count + 1,
-      updated_at: new Date().toISOString(),
-    };
-    const nextReports = reports.map((item) =>
-      item.id === reportId ? updated : item,
-    );
-    if (!writeLocalReports(nextReports)) {
-      throw new ReportActionError(
-        'NETWORK',
-        'Onay kaydedilemedi. Lütfen tekrar deneyin.',
-      );
-    }
-
-    writeStorageJson(window.localStorage, CONFIRMED_STORAGE_KEY, {
-      ...confirmedByDevice,
-      [deviceId]: [...deviceConfirmations, reportId],
-    });
-    writeStorageJson(window.localStorage, DAILY_CONFIRMATION_STORAGE_KEY, {
-      ...dailyConfirmations,
-      [dailyKey]: (dailyConfirmations[dailyKey] ?? 0) + 1,
-    });
-    const confirmationDates = readStorageJson<Record<string, string>>(
-      window.localStorage,
-      CONFIRMATION_DATE_STORAGE_KEY,
-      {},
-      isStringRecord,
-    );
-    writeStorageJson(window.localStorage, CONFIRMATION_DATE_STORAGE_KEY, {
-      ...confirmationDates,
-      [`${deviceId}:${reportId}`]: today,
-    });
-    return updated;
-  }
-
-  const { data, error } = await supabase.rpc('confirm_report', {
+  const { data, error } = await supabase!.rpc('confirm_report', {
     p_report_id: reportId,
-    p_device_token: deviceId,
   });
-
   if (error) throw mapConfirmationError(error);
-  const report = Array.isArray(data) ? data[0] : data;
-  if (!report) {
-    throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
-  }
-  return report as Report;
+  return requireReportRow(data);
 }
 
-export async function unconfirmReport(
-  reportId: string,
-  deviceId: string,
-): Promise<Report> {
-  if (!isSupabaseConfigured() || !supabase) {
-    const reports = readLocalReports();
-    const report = reports.find((item) => item.id === reportId);
-    if (!report) {
-      throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
-    }
+export async function unconfirmReport(reportId: string): Promise<Report> {
+  requireAuthenticatedBackend();
 
-    const confirmedByDevice = readConfirmedReports();
-    const deviceConfirmations = confirmedByDevice[deviceId] ?? [];
-    if (!deviceConfirmations.includes(reportId)) {
-      throw new ReportActionError(
-        'NOT_CONFIRMED',
-        'Bu arıza sizin tarafınızdan doğrulanmamış.',
-      );
-    }
-
-    const updated: Report = {
-      ...report,
-      confirmation_count: Math.max(0, report.confirmation_count - 1),
-      updated_at: new Date().toISOString(),
-    };
-    if (
-      !writeLocalReports(
-        reports.map((item) => (item.id === reportId ? updated : item)),
-      )
-    ) {
-      throw new ReportActionError(
-        'NETWORK',
-        'Doğrulama geri alınamadı.',
-      );
-    }
-
-    writeStorageJson(window.localStorage, CONFIRMED_STORAGE_KEY, {
-      ...confirmedByDevice,
-      [deviceId]: deviceConfirmations.filter((id) => id !== reportId),
-    });
-
-    const today = new Date().toISOString().slice(0, 10);
-    const confirmationDates = readStorageJson<Record<string, string>>(
-      window.localStorage,
-      CONFIRMATION_DATE_STORAGE_KEY,
-      {},
-      isStringRecord,
-    );
-    const confirmationDateKey = `${deviceId}:${reportId}`;
-    if (confirmationDates[confirmationDateKey] === today) {
-      const dailyConfirmations = readDailyConfirmations();
-      const dailyKey = `${deviceId}:${today}`;
-      writeStorageJson(window.localStorage, DAILY_CONFIRMATION_STORAGE_KEY, {
-        ...dailyConfirmations,
-        [dailyKey]: Math.max(0, (dailyConfirmations[dailyKey] ?? 0) - 1),
-      });
-    }
-    const { [confirmationDateKey]: removedDate, ...remainingDates } =
-      confirmationDates;
-    void removedDate;
-    writeStorageJson(
-      window.localStorage,
-      CONFIRMATION_DATE_STORAGE_KEY,
-      remainingDates,
-    );
-    return updated;
-  }
-
-  const { data, error } = await supabase.rpc('unconfirm_report', {
+  const { data, error } = await supabase!.rpc('unconfirm_report', {
     p_report_id: reportId,
-    p_device_token: deviceId,
   });
   if (error) throw mapUnconfirmError(error);
-  const report = Array.isArray(data) ? data[0] : data;
-  if (!report) {
-    throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
-  }
-  return report as Report;
+  return requireReportRow(data);
 }
 
-export async function deleteReport(
-  reportId: string,
-  deviceId: string,
-): Promise<void> {
-  if (!isSupabaseConfigured() || !supabase) {
-    const reports = readLocalReports();
-    const report = reports.find((item) => item.id === reportId);
-    if (!report) {
-      throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
-    }
-    if (
-      report.device_id !== deviceId &&
-      !getOwnedReportIds(deviceId).includes(reportId)
-    ) {
-      throw new ReportActionError(
-        'FORBIDDEN',
-        'Yalnızca kendi bildiriminizi silebilirsiniz.',
-      );
-    }
-    if (!writeLocalReports(reports.filter((item) => item.id !== reportId))) {
-      throw new ReportActionError('NETWORK', 'Bildirim silinemedi.');
-    }
-    removeOwnedReport(deviceId, reportId);
-    removeConfirmedReport(deviceId, reportId);
-    return;
-  }
+export async function deleteReport(reportId: string): Promise<void> {
+  requireAuthenticatedBackend();
 
-  const { data, error } = await supabase.rpc('delete_own_report', {
+  const { data, error } = await supabase!.rpc('delete_own_report', {
     p_report_id: reportId,
-    p_device_token: deviceId,
   });
   if (error) throw mapDeleteError(error);
   if (data !== true) {
     throw new ReportActionError('NETWORK', 'Bildirim silinemedi.');
   }
-  removeOwnedReport(deviceId, reportId);
-  removeConfirmedReport(deviceId, reportId);
 }
 
-export function getConfirmedReportIds(deviceId: string): string[] {
-  if (typeof window === 'undefined') return [];
-  return readConfirmedReports()[deviceId] ?? [];
-}
+export async function fetchMyReportState(): Promise<MyReportState> {
+  if (!isSupabaseConfigured() || !supabase) return emptyReportState();
 
-export function getOwnedReportIds(deviceId: string): string[] {
-  if (typeof window === 'undefined') return [];
-  const ownership = readStorageJson<Record<string, string[]>>(
-    window.localStorage,
-    OWNED_REPORTS_STORAGE_KEY,
-    {},
-    isStringArrayRecord,
-  );
-  const locallyOwned = readLocalReports()
-    .filter((report) => report.device_id === deviceId)
-    .map((report) => report.id);
-  return [...new Set([...(ownership[deviceId] ?? []), ...locallyOwned])];
-}
-
-export async function updateReportStatus(reportId: string, status: ReportStatus) {
-  if (!isSupabaseConfigured() || !supabase) {
-    const nextReports = readLocalReports().map((report) => (report.id === reportId ? { ...report, status, updated_at: new Date().toISOString() } : report));
-    writeLocalReports(nextReports);
-    return nextReports.find((report) => report.id === reportId) as Report;
+  const { data, error } = await supabase.rpc('get_my_report_state');
+  if (error) {
+    throw new ReportActionError(
+      'NETWORK',
+      'Hesap bilgileri alınamadı. Lütfen tekrar deneyin.',
+      { cause: error },
+    );
   }
 
-  const { data, error } = await supabase.from(TABLE).update({ status }).eq('id', reportId).select().single();
-  if (error) throw error;
-  return data as Report;
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row !== 'object') return emptyReportState();
+  const value = row as {
+    owned_report_ids?: unknown;
+    confirmed_report_ids?: unknown;
+  };
+  return {
+    ownedReportIds: stringArray(value.owned_report_ids),
+    confirmedReportIds: stringArray(value.confirmed_report_ids),
+  };
 }
 
-function isStringArrayRecord(value: unknown): value is Record<string, string[]> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Object.values(value).every(
-      (item) =>
-        Array.isArray(item) &&
-        item.every((entry): entry is string => typeof entry === 'string'),
-    )
-  );
+function emptyReportState(): MyReportState {
+  return { ownedReportIds: [], confirmedReportIds: [] };
 }
 
-function isNumberRecord(value: unknown): value is Record<string, number> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Object.values(value).every(
-      (item): item is number =>
-        typeof item === 'number' && Number.isFinite(item),
-    )
-  );
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
 }
 
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Object.values(value).every(
-      (item): item is string => typeof item === 'string',
-    )
+function requireReportRow(data: unknown): Report {
+  const report = Array.isArray(data) ? data[0] : data;
+  if (!report) {
+    throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
+  }
+  return report as Report;
+}
+
+function mapCreateError(error: { code?: string; message?: string }) {
+  const authError = mapAuthenticationError(error);
+  if (authError) return authError;
+  if (error.message?.includes('DAILY_REPORT_LIMIT')) {
+    return new ReportActionError(
+      'DAILY_REPORT_LIMIT',
+      'Günlük arıza bildirim sınırına ulaştınız.',
+      { cause: error },
+    );
+  }
+  return new ReportActionError(
+    'NETWORK',
+    'Bildirim gönderilemedi. Lütfen tekrar deneyin.',
+    { cause: error },
   );
 }
 
 function mapConfirmationError(error: { code?: string; message?: string }) {
+  const authError = mapAuthenticationError(error);
+  if (authError) return authError;
   if (error.code === '23505') {
     return new ReportActionError(
       'ALREADY_CONFIRMED',
@@ -440,6 +240,8 @@ function mapConfirmationError(error: { code?: string; message?: string }) {
 }
 
 function mapUnconfirmError(error: { code?: string; message?: string }) {
+  const authError = mapAuthenticationError(error);
+  if (authError) return authError;
   if (error.code === 'P0003' || error.message?.includes('NOT_CONFIRMED')) {
     return new ReportActionError(
       'NOT_CONFIRMED',
@@ -460,6 +262,8 @@ function mapUnconfirmError(error: { code?: string; message?: string }) {
 }
 
 function mapDeleteError(error: { code?: string; message?: string }) {
+  const authError = mapAuthenticationError(error);
+  if (authError) return authError;
   if (error.code === '42501' || error.message?.includes('REPORT_NOT_OWNED')) {
     return new ReportActionError(
       'FORBIDDEN',
@@ -479,61 +283,11 @@ function mapDeleteError(error: { code?: string; message?: string }) {
   );
 }
 
-function readConfirmedReports() {
-  return readStorageJson<Record<string, string[]>>(
-    window.localStorage,
-    CONFIRMED_STORAGE_KEY,
-    {},
-    isStringArrayRecord,
+function mapAuthenticationError(error: { message?: string }) {
+  if (!error.message?.includes('AUTH_REQUIRED')) return null;
+  return new ReportActionError(
+    'AUTH_REQUIRED',
+    'Bu işlem için Google veya Apple hesabınızla giriş yapmalısınız.',
+    { cause: error },
   );
-}
-
-function readDailyConfirmations() {
-  return readStorageJson<Record<string, number>>(
-    window.localStorage,
-    DAILY_CONFIRMATION_STORAGE_KEY,
-    {},
-    isNumberRecord,
-  );
-}
-
-function markOwnedReport(deviceId: string, reportId: string) {
-  if (typeof window === 'undefined') return;
-  const ownership = readStorageJson<Record<string, string[]>>(
-    window.localStorage,
-    OWNED_REPORTS_STORAGE_KEY,
-    {},
-    isStringArrayRecord,
-  );
-  const current = ownership[deviceId] ?? [];
-  if (current.includes(reportId)) return;
-  writeStorageJson(window.localStorage, OWNED_REPORTS_STORAGE_KEY, {
-    ...ownership,
-    [deviceId]: [...current, reportId],
-  });
-}
-
-function removeOwnedReport(deviceId: string, reportId: string) {
-  if (typeof window === 'undefined') return;
-  const ownership = readStorageJson<Record<string, string[]>>(
-    window.localStorage,
-    OWNED_REPORTS_STORAGE_KEY,
-    {},
-    isStringArrayRecord,
-  );
-  writeStorageJson(window.localStorage, OWNED_REPORTS_STORAGE_KEY, {
-    ...ownership,
-    [deviceId]: (ownership[deviceId] ?? []).filter((id) => id !== reportId),
-  });
-}
-
-function removeConfirmedReport(deviceId: string, reportId: string) {
-  if (typeof window === 'undefined') return;
-  const confirmations = readConfirmedReports();
-  writeStorageJson(window.localStorage, CONFIRMED_STORAGE_KEY, {
-    ...confirmations,
-    [deviceId]: (confirmations[deviceId] ?? []).filter(
-      (id) => id !== reportId,
-    ),
-  });
 }

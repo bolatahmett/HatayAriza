@@ -2,7 +2,11 @@ import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 export class PhotoUploadError extends Error {
   constructor(
-    public readonly code: 'STORAGE_QUOTA' | 'PROCESSING' | 'NETWORK',
+    public readonly code:
+      | 'AUTH_REQUIRED'
+      | 'STORAGE_QUOTA'
+      | 'PROCESSING'
+      | 'NETWORK',
     message: string,
     options?: ErrorOptions,
   ) {
@@ -13,25 +17,36 @@ export class PhotoUploadError extends Error {
 
 export async function uploadReportPhoto(
   file: File,
-  deviceId: string,
+  userId: string,
 ): Promise<string> {
   const blob = await compressImage(file);
-
   if (!isSupabaseConfigured() || !supabase) {
-    const dataUrl = await blobToDataUrl(blob);
-    ensureLocalPhotoFits(dataUrl);
-    return dataUrl;
+    throw new PhotoUploadError(
+      'NETWORK',
+      'Fotoğraf yüklemek için giriş hizmeti hazır olmalıdır.',
+    );
   }
 
-  const path = `reports/${deviceId}/${Date.now()}-${file.name.replace(/\s+/g, '-')}`;
-
-  const { error } = await supabase.storage.from('reports').upload(path, blob, {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  const path = `${userId}/${Date.now()}-${safeName}`;
+  const bucket = supabase.storage.from('reports');
+  const { error } = await bucket.upload(path, blob, {
     cacheControl: '3600',
     upsert: false,
     contentType: file.type || 'application/octet-stream',
   });
 
   if (error) {
+    const statusCode = Number(
+      (error as { statusCode?: string | number }).statusCode,
+    );
+    if (statusCode === 401) {
+      throw new PhotoUploadError(
+        'AUTH_REQUIRED',
+        'Fotoğraf yüklemek için yeniden giriş yapmalısınız.',
+        { cause: error },
+      );
+    }
     throw new PhotoUploadError(
       'NETWORK',
       'Fotoğraf yüklenemedi. Lütfen tekrar deneyin.',
@@ -39,7 +54,7 @@ export async function uploadReportPhoto(
     );
   }
 
-  const { data } = supabase.storage.from('reports').getPublicUrl(path);
+  const { data } = bucket.getPublicUrl(path);
   return data.publicUrl;
 }
 
@@ -73,37 +88,6 @@ async function compressImage(file: File): Promise<Blob> {
     throw new PhotoUploadError(
       'PROCESSING',
       'Fotoğraf işlenemedi. Lütfen başka bir fotoğraf deneyin.',
-      { cause: error },
-    );
-  }
-}
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () =>
-      reject(
-        new PhotoUploadError(
-          'PROCESSING',
-          'Fotoğraf işlenemedi. Lütfen tekrar deneyin.',
-        ),
-      );
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function ensureLocalPhotoFits(dataUrl: string) {
-  if (typeof window === 'undefined') return;
-  const quotaProbeKey = 'hatayariza-photo-quota-probe';
-  try {
-    window.localStorage.setItem(quotaProbeKey, dataUrl);
-    window.localStorage.removeItem(quotaProbeKey);
-  } catch (error) {
-    window.localStorage.removeItem(quotaProbeKey);
-    throw new PhotoUploadError(
-      'STORAGE_QUOTA',
-      'Fotoğraf bu cihazda saklanamayacak kadar büyük.',
       { cause: error },
     );
   }

@@ -20,7 +20,12 @@ export type Report = {
   device_id?: string;
 };
 
-export type ReportInsert = Omit<Report, 'id' | 'created_at' | 'updated_at' | 'confirmation_count' | 'device_id'> & {
-  device_id: string;
-  confirmation_count?: number;
+export type ReportInsert = Omit<
+  Report,
+  'id' | 'created_at' | 'updated_at' | 'confirmation_count' | 'device_id'
+> & { confirmation_count?: number };
+
+export type MyReportState = {
+  ownedReportIds: string[];
+  confirmedReportIds: string[];
 };

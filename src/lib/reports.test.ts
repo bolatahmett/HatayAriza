@@ -1,111 +1,249 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  configured: vi.fn(() => true),
+  from: vi.fn(),
+  rpc: vi.fn(),
+}));
+
+vi.mock('@/lib/supabase', () => ({
+  isSupabaseConfigured: mocks.configured,
+  supabase: {
+    from: mocks.from,
+    rpc: mocks.rpc,
+  },
+}));
+
 import {
   confirmReport,
   createReport,
   deleteReport,
+  fetchMyReportState,
   fetchReports,
-  getConfirmedReportIds,
-  getOwnedReportIds,
   ReportActionError,
   unconfirmReport,
 } from '@/lib/reports';
 
-const DEVICE_ID = '11111111-1111-4111-8111-111111111111';
-const OTHER_DEVICE_ID = '22222222-2222-4222-8222-222222222222';
+const report = {
+  id: 'report-1',
+  latitude: 36.2,
+  longitude: 36.2,
+  incident_type: 'Road' as const,
+  description: 'Köprü girişinde derin bir çukur var.',
+  photo_url: null,
+  status: 'OPEN' as const,
+  confirmation_count: 2,
+  created_at: '2026-07-31T10:00:00.000Z',
+  updated_at: '2026-07-31T10:00:00.000Z',
+};
 
-describe('local report confirmations', () => {
-  beforeEach(async () => {
+function mockPublicRead(rows = [report]) {
+  const order = vi.fn().mockResolvedValue({ data: rows, error: null });
+  const select = vi.fn().mockReturnValue({ order });
+  mocks.from.mockReturnValue({ select });
+  return { order, select };
+}
+
+function mockInsert(
+  result: { data: unknown; error: unknown } = { data: report, error: null },
+) {
+  const single = vi.fn().mockResolvedValue(result);
+  const select = vi.fn().mockReturnValue({ single });
+  const insert = vi.fn().mockReturnValue({ select });
+  mocks.from.mockReturnValue({ insert });
+  return { insert, select, single };
+}
+
+describe('account-based report data layer', () => {
+  beforeEach(() => {
     localStorage.clear();
-    await fetchReports();
+    mocks.configured.mockReturnValue(true);
+    mocks.from.mockReset();
+    mocks.rpc.mockReset();
   });
 
-  it('increments a report once per device', async () => {
-    const updated = await confirmReport('demo-water-1', DEVICE_ID);
+  it('reads only public report columns', async () => {
+    const { select } = mockPublicRead();
 
-    expect(updated.confirmation_count).toBe(4);
-    await expect(
-      confirmReport('demo-water-1', DEVICE_ID),
-    ).rejects.toMatchObject({
-      code: 'ALREADY_CONFIRMED',
-    });
+    await expect(fetchReports()).resolves.toEqual([report]);
 
-    const confirmedByAnotherDevice = await confirmReport(
-      'demo-water-1',
-      OTHER_DEVICE_ID,
-    );
-    expect(confirmedByAnotherDevice.confirmation_count).toBe(5);
+    const columns = String(select.mock.calls[0]?.[0]);
+    expect(columns).not.toContain('user_id');
+    expect(columns).not.toContain('email');
   });
 
-  it('enforces the per-device daily limit before writing', async () => {
-    const today = new Date().toISOString().slice(0, 10);
-    localStorage.setItem(
-      'hatayariza-confirmation-daily-v2',
-      JSON.stringify({ [`${DEVICE_ID}:${today}`]: 50 }),
-    );
+  it('creates a report without client-supplied identity fields', async () => {
+    const { insert } = mockInsert();
 
-    await expect(
-      confirmReport('demo-road-1', DEVICE_ID),
-    ).rejects.toMatchObject({
-      code: 'DAILY_LIMIT',
-    });
-
-    const reports = await fetchReports();
-    expect(
-      reports.find((report) => report.id === 'demo-road-1')
-        ?.confirmation_count,
-    ).toBe(2);
-  });
-
-  it('returns a typed not-found error', async () => {
-    await expect(confirmReport('missing', DEVICE_ID)).rejects.toEqual(
-      expect.objectContaining({
-        code: 'NOT_FOUND',
-      }),
-    );
-  });
-
-  it('exposes stable public action error codes', () => {
-    const error = new ReportActionError(
-      'NETWORK',
-      'Bağlantı kurulamadı.',
-    );
-
-    expect(error).toBeInstanceOf(Error);
-    expect(error.code).toBe('NETWORK');
-  });
-
-  it('allows a citizen to take back their own confirmation', async () => {
-    await confirmReport('demo-water-1', DEVICE_ID);
-
-    const updated = await unconfirmReport('demo-water-1', DEVICE_ID);
-
-    expect(updated.confirmation_count).toBe(3);
-    expect(getConfirmedReportIds(DEVICE_ID)).not.toContain('demo-water-1');
-    await expect(
-      unconfirmReport('demo-water-1', DEVICE_ID),
-    ).rejects.toMatchObject({ code: 'NOT_CONFIRMED' });
-  });
-
-  it('allows only the creating device to delete its report', async () => {
-    const created = await createReport({
+    await createReport({
       latitude: 36.2,
       longitude: 36.2,
       incident_type: 'Road',
       description: 'Köprü girişinde derin bir çukur var.',
       photo_url: null,
       status: 'OPEN',
-      device_id: DEVICE_ID,
     });
 
-    expect(getOwnedReportIds(DEVICE_ID)).toContain(created.id);
-    await expect(
-      deleteReport(created.id, OTHER_DEVICE_ID),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(insert).toHaveBeenCalledWith({
+      latitude: 36.2,
+      longitude: 36.2,
+      incident_type: 'Road',
+      description: 'Köprü girişinde derin bir çukur var.',
+      photo_url: null,
+      status: 'OPEN',
+    });
+    expect(insert.mock.calls[0]?.[0]).not.toHaveProperty('device_id');
+    expect(insert.mock.calls[0]?.[0]).not.toHaveProperty('user_id');
+  });
 
-    await deleteReport(created.id, DEVICE_ID);
-    expect(getOwnedReportIds(DEVICE_ID)).not.toContain(created.id);
-    expect((await fetchReports()).some((report) => report.id === created.id)).toBe(
-      false,
+  it('calls account-scoped action RPCs without device tokens', async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({ data: report, error: null })
+      .mockResolvedValueOnce({ data: report, error: null })
+      .mockResolvedValueOnce({ data: true, error: null });
+
+    await confirmReport('report-1');
+    await unconfirmReport('report-1');
+    await deleteReport('report-1');
+
+    expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'confirm_report', {
+      p_report_id: 'report-1',
+    });
+    expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'unconfirm_report', {
+      p_report_id: 'report-1',
+    });
+    expect(mocks.rpc).toHaveBeenNthCalledWith(3, 'delete_own_report', {
+      p_report_id: 'report-1',
+    });
+    expect(Object.keys(mocks.rpc.mock.calls[0]?.[1] ?? {})).toEqual([
+      'p_report_id',
+    ]);
+    expect(Object.keys(mocks.rpc.mock.calls[1]?.[1] ?? {})).toEqual([
+      'p_report_id',
+    ]);
+    expect(Object.keys(mocks.rpc.mock.calls[2]?.[1] ?? {})).toEqual([
+      'p_report_id',
+    ]);
+  });
+
+  it('returns the authenticated account relationship state', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [
+        {
+          owned_report_ids: ['owned-1'],
+          confirmed_report_ids: ['confirmed-1'],
+        },
+      ],
+      error: null,
+    });
+
+    await expect(fetchMyReportState()).resolves.toEqual({
+      ownedReportIds: ['owned-1'],
+      confirmedReportIds: ['confirmed-1'],
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('get_my_report_state');
+  });
+
+  it('normalizes a missing account relationship row', async () => {
+    mocks.rpc.mockResolvedValue({ data: [], error: null });
+
+    await expect(fetchMyReportState()).resolves.toEqual({
+      ownedReportIds: [],
+      confirmedReportIds: [],
+    });
+  });
+
+  it('keeps public demo reads available but rejects unconfigured writes', async () => {
+    mocks.configured.mockReturnValue(false);
+
+    const rows = await fetchReports();
+
+    expect(rows.length).toBeGreaterThan(0);
+    await expect(confirmReport(rows[0].id)).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED',
+    });
+    await expect(unconfirmReport(rows[0].id)).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED',
+    });
+    await expect(deleteReport(rows[0].id)).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED',
+    });
+    await expect(
+      createReport({
+        latitude: 36.2,
+        longitude: 36.2,
+        incident_type: 'Road',
+        description: 'Köprü girişinde derin bir çukur var.',
+        photo_url: null,
+        status: 'OPEN',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    await expect(fetchMyReportState()).resolves.toEqual({
+      ownedReportIds: [],
+      confirmedReportIds: [],
+    });
+  });
+
+  it('maps the daily report limit to a stable citizen-facing error', async () => {
+    mockInsert({
+      data: null,
+      error: { code: 'P0001', message: 'DAILY_REPORT_LIMIT' },
+    });
+
+    await expect(
+      createReport({
+        latitude: 36.2,
+        longitude: 36.2,
+        incident_type: 'Road',
+        description: 'Köprü girişinde derin bir çukur var.',
+        photo_url: null,
+        status: 'OPEN',
+      }),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        code: 'DAILY_REPORT_LIMIT',
+        message: 'Günlük arıza bildirim sınırına ulaştınız.',
+      }),
     );
+  });
+
+  it('maps an expired creation session to an authentication error', async () => {
+    mockInsert({
+      data: null,
+      error: { code: '42501', message: 'AUTH_REQUIRED' },
+    });
+
+    await expect(
+      createReport({
+        latitude: 36.2,
+        longitude: 36.2,
+        incident_type: 'Road',
+        description: 'Köprü girişinde derin bir çukur var.',
+        photo_url: null,
+        status: 'OPEN',
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  });
+
+  it.each([
+    ['confirm', confirmReport],
+    ['unconfirm', unconfirmReport],
+    ['delete', deleteReport],
+  ] as const)('maps an expired %s session to an authentication error', async (_name, action) => {
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: { code: '42501', message: 'AUTH_REQUIRED' },
+    });
+
+    await expect(action('report-1')).rejects.toMatchObject({
+      code: 'AUTH_REQUIRED',
+    });
+  });
+
+  it('exposes typed action errors', () => {
+    const error = new ReportActionError('NETWORK', 'Bağlantı kurulamadı.');
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.code).toBe('NETWORK');
   });
 });
