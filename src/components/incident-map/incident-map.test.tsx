@@ -1231,6 +1231,73 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('success');
   });
 
+  it('does not duplicate pending report A after report B becomes visible', async () => {
+    mocks.fetchReports.mockResolvedValue([seedReport, otherReport]);
+    mocks.confirmReport
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementationOnce(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await user.click(screen.getByRole('button', { name: 'Diğer arızayı seç' }));
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await user.click(screen.getByRole('button', { name: 'Yol arızasını seç' }));
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not duplicate a pending interactive report during resumed authentication', async () => {
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    mocks.confirmReport
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementationOnce(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(1);
+
+    currentAuth = authValue({ status: 'loading', user: null });
+    view.rerender(<IncidentMap />);
+    mocks.consumePendingIntent.mockReturnValueOnce({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    currentAuth = authValue();
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a later mutation after the original report operation settles', async () => {
+    let resolveConfirm!: (report: Report) => void;
+    mocks.confirmReport.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveConfirm = resolve; }),
+    );
+    mocks.unconfirmReport.mockResolvedValueOnce(seedReport);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await act(async () =>
+      resolveConfirm({ ...seedReport, confirmation_count: 3 }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Doğrulamayı geri al' }));
+
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(1);
+    expect(mocks.unconfirmReport).toHaveBeenCalledWith(seedReport.id);
+  });
+
   it('keeps a pending confirmation unconsumed when public reports fail to load', async () => {
     mocks.fetchReports.mockRejectedValue(new Error('offline'));
     mocks.consumePendingIntent.mockReturnValue({

@@ -56,6 +56,9 @@ export function IncidentMap() {
   const relationshipUserRef = useRef<string | null>(null);
   const deletionUserRef = useRef<string | null>(null);
   const confirmationSequenceRef = useRef(0);
+  const pendingConfirmationOperationsRef = useRef<Map<string, number>>(
+    new Map(),
+  );
   const currentConfirmationOperationRef = useRef<{
     token: number;
     userId: string;
@@ -497,6 +500,8 @@ export function IncidentMap() {
     }
     const actionUserId = authUserId;
     const actionRelationshipUserId = relationshipUserRef.current;
+    const operationKey = JSON.stringify([actionUserId, reportId]);
+    if (pendingConfirmationOperationsRef.current.has(operationKey)) return;
     const pendingOperation = currentConfirmationOperationRef.current;
     if (
       pendingOperation?.userId === actionUserId &&
@@ -511,6 +516,7 @@ export function IncidentMap() {
       reportId,
     };
     currentConfirmationOperationRef.current = operation;
+    pendingConfirmationOperationsRef.current.set(operationKey, operation.token);
     const actionStillCurrent = () =>
       currentConfirmationOperationRef.current?.token === operation.token &&
       currentAuthUserIdRef.current === actionUserId &&
@@ -570,6 +576,13 @@ export function IncidentMap() {
       if (code === 'AUTH_REQUIRED') {
         openAuthSheet({ kind: 'confirm', reportId, createdAt: Date.now() });
       }
+    } finally {
+      if (
+        pendingConfirmationOperationsRef.current.get(operationKey) ===
+        operation.token
+      ) {
+        pendingConfirmationOperationsRef.current.delete(operationKey);
+      }
     }
   }
 
@@ -578,6 +591,8 @@ export function IncidentMap() {
     actionUserId: string,
     actionRelationshipUserId: string | null,
   ) => {
+    const operationKey = JSON.stringify([actionUserId, report.id]);
+    if (pendingConfirmationOperationsRef.current.has(operationKey)) return;
     const pendingOperation = currentConfirmationOperationRef.current;
     if (
       pendingOperation?.userId === actionUserId &&
@@ -592,6 +607,7 @@ export function IncidentMap() {
       reportId: report.id,
     };
     currentConfirmationOperationRef.current = operation;
+    pendingConfirmationOperationsRef.current.set(operationKey, operation.token);
     const actionStillCurrent = () =>
       currentConfirmationOperationRef.current?.token === operation.token &&
       currentAuthUserIdRef.current === actionUserId &&
@@ -649,6 +665,13 @@ export function IncidentMap() {
           reportId: report.id,
           createdAt: Date.now(),
         });
+      }
+    } finally {
+      if (
+        pendingConfirmationOperationsRef.current.get(operationKey) ===
+        operation.token
+      ) {
+        pendingConfirmationOperationsRef.current.delete(operationKey);
       }
     }
   }, [openAuthSheet]);
