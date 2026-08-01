@@ -69,6 +69,56 @@ create index if not exists report_confirmations_device_created_idx
 
 alter table public.report_confirmations enable row level security;
 
+create schema if not exists private;
+
+create table if not exists private.account_daily_usage (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  usage_date date not null,
+  report_count integer not null default 0 check (report_count >= 0),
+  confirmation_count integer not null default 0 check (confirmation_count >= 0),
+  primary key (user_id, usage_date)
+);
+
+alter table private.account_daily_usage enable row level security;
+
+revoke all on schema private from public, anon, authenticated;
+revoke all on table private.account_daily_usage from public, anon, authenticated;
+
+insert into private.account_daily_usage (
+  user_id,
+  usage_date,
+  report_count,
+  confirmation_count
+)
+select
+  usage.user_id,
+  usage.usage_date,
+  sum(usage.report_count)::integer,
+  sum(usage.confirmation_count)::integer
+from (
+  select
+    r.user_id,
+    (r.created_at at time zone 'utc')::date as usage_date,
+    count(*)::integer as report_count,
+    0 as confirmation_count
+  from public.reports r
+  where r.user_id is not null
+  group by r.user_id, (r.created_at at time zone 'utc')::date
+
+  union all
+
+  select
+    c.user_id,
+    (c.created_at at time zone 'utc')::date as usage_date,
+    0 as report_count,
+    count(*)::integer as confirmation_count
+  from public.report_confirmations c
+  where c.user_id is not null
+  group by c.user_id, (c.created_at at time zone 'utc')::date
+) as usage
+group by usage.user_id, usage.usage_date
+on conflict (user_id, usage_date) do nothing;
+
 revoke insert, update, delete on public.reports from anon, authenticated;
 grant insert (
   latitude, longitude, incident_type, description, photo_url, status,
@@ -98,14 +148,24 @@ begin
     )
   );
 
-  select count(*)
-    into daily_report_total
-    from public.reports r
-   where r.user_id = current_user_id
-     and (r.created_at at time zone 'utc')::date =
-       (now() at time zone 'utc')::date;
+  insert into private.account_daily_usage as usage (
+    user_id,
+    usage_date,
+    report_count,
+    confirmation_count
+  )
+  values (
+    current_user_id,
+    (now() at time zone 'utc')::date,
+    1,
+    0
+  )
+  on conflict (user_id, usage_date) do update
+    set report_count = usage.report_count + 1
+    where usage.report_count < 10
+  returning usage.report_count into daily_report_total;
 
-  if daily_report_total >= 10 then
+  if not found then
     raise exception using errcode = 'P0001', message = 'DAILY_REPORT_LIMIT';
   end if;
 
@@ -168,14 +228,24 @@ begin
   insert into public.report_confirmations (report_id, user_id)
   values (p_report_id, current_user_id);
 
-  select count(*)
-    into confirmation_total
-    from public.report_confirmations c
-   where c.user_id = current_user_id
-     and (c.created_at at time zone 'utc')::date =
-       (now() at time zone 'utc')::date;
+  insert into private.account_daily_usage as usage (
+    user_id,
+    usage_date,
+    report_count,
+    confirmation_count
+  )
+  values (
+    current_user_id,
+    (now() at time zone 'utc')::date,
+    0,
+    1
+  )
+  on conflict (user_id, usage_date) do update
+    set confirmation_count = usage.confirmation_count + 1
+    where usage.confirmation_count < 50
+  returning usage.confirmation_count into confirmation_total;
 
-  if confirmation_total > 50 then
+  if not found then
     raise exception using errcode = 'P0001', message = 'DAILY_LIMIT';
   end if;
 
