@@ -75,10 +75,13 @@ placed in `.env.local`, source code, or a `NEXT_PUBLIC_` variable.
 ### Apple
 
 In Apple Developer, create an App ID with **Sign in with Apple**, a linked
-**Services ID** for the website, and a Sign in with Apple key. Configure the
-Services ID website domains for the real production domain and add the
-Supabase provider callback shown in the Apple provider settings as its Return
-URL. Use the Services ID as the web OAuth client identifier.
+**Services ID** for the website, and a Sign in with Apple key. In the Services
+ID website configuration, set the domain to the hostname of the exact provider
+callback shown in Supabase, normally `<project-ref>.supabase.co`, and set the
+Return URL to the exact callback shown there, normally
+`https://<project-ref>.supabase.co/auth/v1/callback`. If the Supabase project
+uses a custom domain, use that custom callback hostname and its exact callback
+URL instead. Use the Services ID as the web OAuth client identifier.
 
 Generate the Apple client secret from the Services ID, Team ID, Key ID, and
 private key, then configure the Services ID and generated client secret only in
@@ -87,11 +90,12 @@ variables and source control. Apple web OAuth client secrets expire after at
 most six months, so schedule rotation before expiry and update the Supabase
 Apple provider settings each time.
 
-For local development, the application return URL remains
-`http://localhost:3000/auth/callback`; the provider itself returns to the
-Supabase callback URL, which then redirects through the allow-listed
-application callback. For production, use
-`https://hatayariza.example/auth/callback` only as a replaceable example.
+Apple returns to the provider callback configured above. Supabase then returns
+to an application callback from its **Redirect URLs** allow-list. That
+application callback is `http://localhost:3000/auth/callback` locally. For
+production, `https://hatayariza.example/auth/callback` is only a replaceable
+example of the application callback allow-listed in Supabase; it is not the
+Apple provider Return URL.
 
 ## Local Development
 
