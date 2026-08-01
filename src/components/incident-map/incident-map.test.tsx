@@ -51,6 +51,7 @@ vi.mock('@/lib/storage', () => ({
 vi.mock('@/components/incident-map/map-canvas', () => ({
   MapCanvas: forwardRef(function MockMapCanvas(
     {
+      confirmState,
       confirmedReportIds,
       onDeleteReport,
       onLocationSelect,
@@ -59,6 +60,7 @@ vi.mock('@/components/incident-map/map-canvas', () => ({
       ownedReportIds,
       selectedReportId,
     }: {
+      confirmState: 'idle' | 'loading' | 'success' | 'error';
       confirmedReportIds: string[];
       onDeleteReport: (id: string) => void;
       onLocationSelect: (point: { lng: number; lat: number }) => void;
@@ -75,6 +77,7 @@ vi.mock('@/components/incident-map/map-canvas', () => ({
     }));
     return (
       <div aria-label="Test haritası">
+        <span aria-label="Test doğrulama durumu">{confirmState}</span>
         <button
           onClick={() => onLocationSelect({ lng: 36.2, lat: 36.2 })}
           type="button"
@@ -849,13 +852,12 @@ describe('IncidentMap citizen reporting flow', () => {
 
     expect(screen.queryByRole('button', { name: 'Kaydı sil' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeVisible();
-    mocks.confirmReport.mockResolvedValue({
-      ...seedReport,
-      confirmation_count: 3,
-    });
     await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
-    expect(mocks.confirmReport).toHaveBeenCalledWith(seedReport.id);
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
     expect(mocks.unconfirmReport).not.toHaveBeenCalled();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Hesap bilgileri yükleniyor. Lütfen bekleyin.',
+    );
   });
 
   it('closes account A deletion confirmation when account B takes over', async () => {
@@ -1022,6 +1024,109 @@ describe('IncidentMap citizen reporting flow', () => {
 
     expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Doğrulamayı geri al' })).not.toBeInTheDocument();
+  });
+
+  it('does not write confirmation before the current relationship state loads', async () => {
+    mocks.fetchMyReportState.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('idle');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Hesap bilgileri yükleniyor. Lütfen bekleyin.',
+    );
+  });
+
+  it('clears account A loading confirmation immediately after switching to B', async () => {
+    mocks.fetchMyReportState.mockResolvedValueOnce({
+      confirmedReportIds: [],
+      ownedReportIds: [],
+    });
+    mocks.confirmReport.mockImplementationOnce(() => new Promise(() => undefined));
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+
+    mocks.fetchMyReportState.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('idle');
+  });
+
+  it('does not let stale resumed A completion clear newer B loading state', async () => {
+    mocks.fetchMyReportState
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] })
+      .mockResolvedValueOnce({ confirmedReportIds: [], ownedReportIds: [] });
+    mocks.consumePendingIntent
+      .mockReturnValueOnce({
+        kind: 'confirm',
+        reportId: seedReport.id,
+        createdAt: Date.now(),
+      })
+      .mockReturnValue(null);
+    let resolveA!: (report: Report) => void;
+    let resolveB!: (report: Report) => void;
+    mocks.confirmReport
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await waitFor(() => expect(mocks.confirmReport).toHaveBeenCalledTimes(1));
+
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+
+    await act(async () => resolveA({ ...seedReport, confirmation_count: 3 }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+
+    await act(async () => resolveB({ ...seedReport, confirmation_count: 4 }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('success');
+  });
+
+  it('moves the current account confirmation from loading to error', async () => {
+    mocks.confirmReport.mockRejectedValueOnce(new Error('offline'));
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Doğrulama gönderilemedi. Lütfen tekrar deneyin.',
+    );
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('error');
   });
 
   it('keeps a pending confirmation unconsumed when public reports fail to load', async () => {

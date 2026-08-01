@@ -91,6 +91,10 @@ export function IncidentMap() {
   const [composerError, setComposerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState>('idle');
+  const [confirmStateOwner, setConfirmStateOwner] = useState<{
+    userId: string;
+    reportId: string;
+  } | null>(null);
   const [notice, setNotice] = useState<StatusNoticeValue | null>({
     tone: 'info',
     message: 'Arıza kayıtları yükleniyor…',
@@ -126,6 +130,12 @@ export function IncidentMap() {
     () => (relationshipStateCurrent ? ownedReportIds : []),
     [ownedReportIds, relationshipStateCurrent],
   );
+  const visibleConfirmState =
+    relationshipStateCurrent &&
+    confirmStateOwner?.userId === authUserId &&
+    confirmStateOwner.reportId === selectedReportId
+      ? confirmState
+      : 'idle';
 
   useEffect(() => {
     const media = window.matchMedia(DESKTOP_MEDIA_QUERY);
@@ -339,6 +349,7 @@ export function IncidentMap() {
       setAuthSheetOpen(false);
       setRestoredDraft(null);
       deletionUserRef.current = null;
+      setConfirmStateOwner(null);
     }
   }
 
@@ -461,6 +472,13 @@ export function IncidentMap() {
       openAuthSheet({ kind: 'confirm', reportId, createdAt: Date.now() });
       return;
     }
+    if (!relationshipStateCurrent) {
+      setNotice({
+        tone: 'info',
+        message: 'Hesap bilgileri yükleniyor. Lütfen bekleyin.',
+      });
+      return;
+    }
     const actionUserId = authUserId;
     const actionRelationshipUserId = relationshipUserRef.current;
     const actionStillCurrent = () =>
@@ -468,6 +486,10 @@ export function IncidentMap() {
       actionRelationshipUserId === actionUserId &&
       relationshipUserRef.current === actionRelationshipUserId;
     const alreadyConfirmed = activeConfirmedReportIds.includes(reportId);
+    setConfirmStateOwner({
+      userId: actionUserId,
+      reportId,
+    });
     setConfirmState('loading');
     setNotice(null);
     try {
@@ -526,6 +548,10 @@ export function IncidentMap() {
       currentAuthUserIdRef.current === actionUserId &&
       actionRelationshipUserId === actionUserId &&
       relationshipUserRef.current === actionRelationshipUserId;
+    setConfirmStateOwner({
+      userId: actionUserId,
+      reportId: report.id,
+    });
     setConfirmState('loading');
     try {
       const updated = await confirmReport(report.id);
@@ -784,7 +810,7 @@ export function IncidentMap() {
     <div className="relative h-[100dvh] min-h-[38rem] overflow-hidden bg-mist">
       <MapCanvas
         center={center}
-        confirmState={confirmState}
+        confirmState={visibleConfirmState}
         confirmedReportIds={activeConfirmedReportIds}
         filter={selectedIncidentType ?? 'All'}
         onDeleteReport={requestDeleteReport}
