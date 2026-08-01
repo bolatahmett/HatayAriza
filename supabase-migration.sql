@@ -396,3 +396,13 @@ create policy "Authenticated users upload own report photos"
     bucket_id = 'reports'
     and owner_id = (select auth.uid()::text)
   );
+
+drop policy if exists "Authenticated users read own report photo metadata" on storage.objects;
+create policy "Authenticated users read own report photo metadata"
+  on storage.objects
+  for select
+  to authenticated
+  using (
+    bucket_id = 'reports'
+    and owner_id = (select auth.uid()::text)
+  );

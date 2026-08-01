@@ -87,4 +87,20 @@ describe('Supabase migration security contract', () => {
       /update\s+private\.account_daily_usage[\s\S]*?set[\s\S]*?(report_count|confirmation_count)\s*=\s*0/i,
     );
   });
+
+  it('allows authenticated owners to read only their uploaded photo metadata', () => {
+    expect(sql).toContain(
+      'drop policy if exists "Authenticated users read own report photo metadata" on storage.objects',
+    );
+
+    const policy = sql.match(
+      /create policy "Authenticated users read own report photo metadata"[\s\S]*?;/i,
+    )?.[0];
+    expect(policy).toBeDefined();
+    expect(policy).toContain('on storage.objects');
+    expect(policy).toContain('for select');
+    expect(policy).toContain('to authenticated');
+    expect(policy).toContain("bucket_id = 'reports'");
+    expect(policy).toContain('owner_id = (select auth.uid()::text)');
+  });
 });
