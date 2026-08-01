@@ -1,7 +1,7 @@
 'use client';
 
 import { MapPin } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountControl } from '@/components/auth/account-control';
 import { AuthSheet } from '@/components/auth/auth-sheet';
 import { useAuth } from '@/components/auth/auth-provider';
@@ -54,6 +54,7 @@ export function IncidentMap() {
   const searchPreferenceSetRef = useRef(false);
   const resumedUserRef = useRef<string | null>(null);
   const relationshipUserRef = useRef<string | null>(null);
+  const deletionUserRef = useRef<string | null>(null);
   const {
     status: authStatus,
     user,
@@ -65,7 +66,7 @@ export function IncidentMap() {
   } = useAuth();
   const authUserId = user?.id;
   const [reports, setReports] = useState<Report[]>([]);
-  const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [reportsLoadSucceeded, setReportsLoadSucceeded] = useState(false);
   const [confirmedReportIds, setConfirmedReportIds] = useState<string[]>([]);
   const [ownedReportIds, setOwnedReportIds] = useState<string[]>([]);
   const [relationshipStateLoaded, setRelationshipStateLoaded] = useState(false);
@@ -110,6 +111,19 @@ export function IncidentMap() {
       reports.find((report) => report.id === selectedReportId) ?? null,
     [reports, selectedReportId],
   );
+  const relationshipStateCurrent =
+    authStatus === 'authenticated' &&
+    Boolean(authUserId) &&
+    relationshipStateLoaded &&
+    relationshipUserRef.current === authUserId;
+  const activeConfirmedReportIds = useMemo(
+    () => (relationshipStateCurrent ? confirmedReportIds : []),
+    [confirmedReportIds, relationshipStateCurrent],
+  );
+  const activeOwnedReportIds = useMemo(
+    () => (relationshipStateCurrent ? ownedReportIds : []),
+    [ownedReportIds, relationshipStateCurrent],
+  );
 
   useEffect(() => {
     const media = window.matchMedia(DESKTOP_MEDIA_QUERY);
@@ -129,6 +143,7 @@ export function IncidentMap() {
       .then((nextReports) => {
         if (!active) return;
         setReports(nextReports);
+        setReportsLoadSucceeded(true);
         setNotice(null);
       })
       .catch(() => {
@@ -137,9 +152,6 @@ export function IncidentMap() {
           tone: 'error',
           message: 'Arıza kayıtları yüklenemedi. Lütfen tekrar deneyin.',
         });
-      })
-      .finally(() => {
-        if (active) setReportsLoaded(true);
       });
     return () => {
       active = false;
@@ -148,6 +160,9 @@ export function IncidentMap() {
 
   useEffect(() => {
     let active = true;
+    if (deletionUserRef.current !== authUserId) {
+      deletionUserRef.current = null;
+    }
     if (authStatus !== 'authenticated' || !authUserId) {
       resumedUserRef.current = null;
       relationshipUserRef.current = null;
@@ -206,6 +221,17 @@ export function IncidentMap() {
   }, [authReturnFailed, authUserId, clearAuthReturnError, consumePendingIntent]);
 
   useEffect(() => {
+    if (!authSheetOpen || !authIntent || pendingProvider) return;
+    queueMicrotask(() => {
+      setAuthError(
+        authStatus === 'unavailable'
+          ? 'Giriş hizmeti şu anda kullanılamıyor.'
+          : null,
+      );
+    });
+  }, [authIntent, authSheetOpen, authStatus, pendingProvider]);
+
+  useEffect(() => {
     const client = supabase;
     if (!client) return;
 
@@ -261,7 +287,7 @@ export function IncidentMap() {
     startReport();
   }
 
-  function openAuthSheet(intent: PendingAuthIntent) {
+  const openAuthSheet = useCallback((intent: PendingAuthIntent) => {
     setAuthIntent(intent);
     setAuthError(
       authStatus === 'unavailable'
@@ -269,7 +295,7 @@ export function IncidentMap() {
         : null,
     );
     setAuthSheetOpen(true);
-  }
+  }, [authStatus]);
 
   async function chooseAuthProvider(provider: AuthProviderName) {
     if (!authIntent) return;
@@ -291,6 +317,16 @@ export function IncidentMap() {
     }
   }
 
+  function changeAuthSheetOpen(open: boolean) {
+    if (pendingProvider) return;
+    setAuthSheetOpen(open);
+    if (!open) {
+      setAuthIntent(null);
+      setPendingProvider(null);
+      setAuthError(null);
+    }
+  }
+
   async function signOutAccount() {
     try {
       await signOut();
@@ -300,6 +336,7 @@ export function IncidentMap() {
       setAuthIntent(null);
       setAuthSheetOpen(false);
       setRestoredDraft(null);
+      deletionUserRef.current = null;
     }
   }
 
@@ -422,7 +459,7 @@ export function IncidentMap() {
       openAuthSheet({ kind: 'confirm', reportId, createdAt: Date.now() });
       return;
     }
-    const alreadyConfirmed = confirmedReportIds.includes(reportId);
+    const alreadyConfirmed = activeConfirmedReportIds.includes(reportId);
     setConfirmState('loading');
     setNotice(null);
     try {
@@ -470,7 +507,7 @@ export function IncidentMap() {
     }
   }
 
-  async function resumeConfirmation(report: Report) {
+  const resumeConfirmation = useCallback(async (report: Report) => {
     setConfirmState('loading');
     try {
       const updated = await confirmReport(report.id);
@@ -486,19 +523,46 @@ export function IncidentMap() {
         message: 'Bildirim doğrulandı. Teşekkürler.',
       });
     } catch (error) {
-      setConfirmState('error');
+      const code = getErrorCode(error);
+      if (code === 'ALREADY_CONFIRMED') {
+        setConfirmedReportIds((current) =>
+          current.includes(report.id) ? current : [...current, report.id],
+        );
+        setConfirmState('success');
+      } else {
+        setConfirmState('error');
+      }
       setNotice({
         tone: 'error',
         message:
-          getErrorCode(error) === 'ALREADY_CONFIRMED'
+          code === 'ALREADY_CONFIRMED'
             ? 'Bu bildirimi daha önce doğruladınız.'
+            : code === 'DAILY_LIMIT'
+              ? 'Bugünkü doğrulama sınırına ulaştınız.'
+              : code === 'AUTH_REQUIRED'
+                ? 'Doğrulamak için yeniden giriş yapmalısınız.'
+                : code === 'NOT_FOUND'
+                  ? 'Bu arıza artık kullanılamıyor.'
             : 'Doğrulama gönderilemedi. Lütfen tekrar deneyin.',
       });
+      if (code === 'AUTH_REQUIRED') {
+        openAuthSheet({
+          kind: 'confirm',
+          reportId: report.id,
+          createdAt: Date.now(),
+        });
+      }
     }
-  }
+  }, [openAuthSheet]);
 
   async function deleteOwnedReport() {
-    if (!reportPendingDeletion) return;
+    if (
+      !reportPendingDeletion ||
+      deletionUserRef.current !== authUserId ||
+      !activeOwnedReportIds.includes(reportPendingDeletion)
+    ) {
+      return;
+    }
     setDeleting(true);
     setNotice(null);
     try {
@@ -525,6 +589,7 @@ export function IncidentMap() {
         setSelectedIncidentType(null);
       }
       setReportPendingDeletion(null);
+      deletionUserRef.current = null;
       setNotice({ tone: 'success', message: 'Bildiriminiz silindi.' });
     } catch (error) {
       const code = getErrorCode(error);
@@ -540,11 +605,17 @@ export function IncidentMap() {
     }
   }
 
+  function requestDeleteReport(reportId: string) {
+    if (!authUserId || !activeOwnedReportIds.includes(reportId)) return;
+    deletionUserRef.current = authUserId;
+    setReportPendingDeletion(reportId);
+  }
+
   useEffect(() => {
     if (
       authStatus !== 'authenticated' ||
       !authUserId ||
-      !reportsLoaded ||
+      !reportsLoadSucceeded ||
       !relationshipStateLoaded ||
       relationshipUserRef.current !== authUserId ||
       resumedUserRef.current === authUserId
@@ -553,7 +624,7 @@ export function IncidentMap() {
     }
 
     resumedUserRef.current = authUserId;
-    const intent = consumePendingIntent();
+    const intent = authIntent ?? consumePendingIntent();
     if (!intent) return;
     const draft =
       intent.kind === 'report'
@@ -564,7 +635,7 @@ export function IncidentMap() {
         ? reports.find((item) => item.id === intent.reportId)
         : null;
     const alreadyConfirmed = report
-      ? confirmedReportIds.includes(report.id)
+      ? activeConfirmedReportIds.includes(report.id)
       : false;
 
     queueMicrotask(() => {
@@ -609,11 +680,13 @@ export function IncidentMap() {
   }, [
     authUserId,
     authStatus,
-    confirmedReportIds,
+    activeConfirmedReportIds,
+    authIntent,
     consumePendingIntent,
     relationshipStateLoaded,
     reports,
-    reportsLoaded,
+    reportsLoadSucceeded,
+    resumeConfirmation,
   ]);
 
   function locateCitizen() {
@@ -686,16 +759,16 @@ export function IncidentMap() {
       <MapCanvas
         center={center}
         confirmState={confirmState}
-        confirmedReportIds={confirmedReportIds}
+        confirmedReportIds={activeConfirmedReportIds}
         filter={selectedIncidentType ?? 'All'}
-        onDeleteReport={setReportPendingDeletion}
+        onDeleteReport={requestDeleteReport}
         onLocationSelect={selectLocation}
         onMapReady={() => undefined}
         onReportSelect={selectReport}
         onToggleConfirmation={(reportId) =>
           void toggleSelectedReportConfirmation(reportId)
         }
-        ownedReportIds={ownedReportIds}
+        ownedReportIds={activeOwnedReportIds}
         ref={mapRef}
         reports={reports}
         selectedLocation={selectedLocation}
@@ -797,9 +870,7 @@ export function IncidentMap() {
         <AuthSheet
           error={authError}
           intent={authIntent}
-          onOpenChange={(open) => {
-            if (!pendingProvider) setAuthSheetOpen(open);
-          }}
+          onOpenChange={changeAuthSheetOpen}
           onProvider={(provider) => void chooseAuthProvider(provider)}
           open={authSheetOpen}
           pendingProvider={pendingProvider}
@@ -811,8 +882,13 @@ export function IncidentMap() {
         onConfirm={() => void deleteOwnedReport()}
         onOpenChange={(open) => {
           if (!open && !deleting) setReportPendingDeletion(null);
+          if (!open && !deleting) deletionUserRef.current = null;
         }}
-        open={Boolean(reportPendingDeletion)}
+        open={Boolean(
+          reportPendingDeletion &&
+            deletionUserRef.current === authUserId &&
+            activeOwnedReportIds.includes(reportPendingDeletion),
+        )}
       />
     </div>
   );

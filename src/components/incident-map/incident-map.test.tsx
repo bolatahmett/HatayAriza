@@ -613,6 +613,65 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(mocks.signIn).not.toHaveBeenCalled();
   });
 
+  it('resumes an in-memory report intent when a loading session becomes authenticated', async () => {
+    let currentAuth = authValue({ status: 'loading', user: null });
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    expect(screen.getByRole('dialog', { name: 'Giriş yap' })).toBeVisible();
+    currentAuth = authValue();
+    view.rerender(<IncidentMap />);
+
+    expect(
+      await screen.findByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).toBeVisible();
+    expect(screen.queryByRole('dialog', { name: 'Giriş yap' })).not.toBeInTheDocument();
+    expect(mocks.signIn).not.toHaveBeenCalled();
+  });
+
+  it('keeps a loading intent safe when authentication becomes unavailable', async () => {
+    let currentAuth = authValue({ status: 'loading', user: null });
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    currentAuth = authValue({ status: 'unavailable', user: null });
+    view.rerender(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Giriş hizmeti şu anda kullanılamıyor.',
+    );
+    expect(mocks.signIn).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not resume an in-memory intent canceled by closing the auth sheet', async () => {
+    let currentAuth = authValue({ status: 'anonymous', user: null });
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Kapat' }));
+    currentAuth = authValue();
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.queryByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Arıza detayları' })).not.toBeInTheDocument();
+  });
+
   it('resumes a pending confirmation once and focuses its popup', async () => {
     mocks.consumePendingIntent.mockReturnValue({
       kind: 'confirm',
@@ -666,6 +725,70 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(mocks.unconfirmReport).not.toHaveBeenCalled();
   });
 
+  it('reconciles an already-confirmed resume with the account relationship UI', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    mocks.confirmReport.mockRejectedValue(
+      Object.assign(new Error('duplicate'), { code: 'ALREADY_CONFIRMED' }),
+    );
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bu bildirimi daha önce doğruladınız.',
+    );
+    expect(screen.getByRole('button', { name: 'Doğrulamayı geri al' })).toBeVisible();
+  });
+
+  it('maps a resumed daily confirmation limit to the existing Turkish notice', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    mocks.confirmReport.mockRejectedValue(
+      Object.assign(new Error('limit'), { code: 'DAILY_LIMIT' }),
+    );
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bugünkü doğrulama sınırına ulaştınız.',
+    );
+  });
+
+  it('reopens authentication when a resumed confirmation session expired', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    mocks.confirmReport.mockRejectedValue(
+      Object.assign(new Error('expired'), { code: 'AUTH_REQUIRED' }),
+    );
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('dialog', { name: 'Giriş yap' })).toBeVisible();
+    expect(screen.getByText('Doğrulamak için yeniden giriş yapmalısınız.')).toBeInTheDocument();
+  });
+
+  it('maps a missing report returned by resumed confirmation', async () => {
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    mocks.confirmReport.mockRejectedValue(
+      Object.assign(new Error('removed'), { code: 'NOT_FOUND' }),
+    );
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bu arıza artık kullanılamıyor.',
+    );
+  });
+
   it('waits for the new account relationship state before resuming', async () => {
     let currentAuth = authValue();
     mocks.useAuth.mockImplementation(() => currentAuth);
@@ -700,6 +823,81 @@ describe('IncidentMap citizen reporting flow', () => {
       ownedReportIds: [],
     });
     await waitFor(() => expect(mocks.consumePendingIntent).toHaveBeenCalledTimes(2));
+    expect(mocks.confirmReport).not.toHaveBeenCalled();
+  });
+
+  it('does not expose or act on account A relationships while account B loads', async () => {
+    mocks.fetchMyReportState.mockResolvedValueOnce({
+      confirmedReportIds: [seedReport.id],
+      ownedReportIds: [seedReport.id],
+    });
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await openSelectedReport(user);
+    expect(await screen.findByRole('button', { name: 'Kaydı sil' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Doğrulamayı geri al' })).toBeVisible();
+
+    mocks.fetchMyReportState.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+
+    expect(screen.queryByRole('button', { name: 'Kaydı sil' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeVisible();
+    mocks.confirmReport.mockResolvedValue({
+      ...seedReport,
+      confirmation_count: 3,
+    });
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    expect(mocks.confirmReport).toHaveBeenCalledWith(seedReport.id);
+    expect(mocks.unconfirmReport).not.toHaveBeenCalled();
+  });
+
+  it('closes account A deletion confirmation when account B takes over', async () => {
+    mocks.fetchMyReportState.mockResolvedValueOnce({
+      confirmedReportIds: [],
+      ownedReportIds: [seedReport.id],
+    });
+    let currentAuth = authValue();
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(await screen.findByRole('button', { name: 'Kaydı sil' }));
+    expect(screen.getByRole('dialog', { name: 'Bildirimi sil' })).toBeVisible();
+
+    mocks.fetchMyReportState.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    currentAuth = authValue({
+      user: { id: 'account-2', email: 'second@example.com' },
+    });
+    view.rerender(<IncidentMap />);
+
+    expect(screen.queryByRole('dialog', { name: 'Bildirimi sil' })).not.toBeInTheDocument();
+    expect(mocks.deleteReport).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending confirmation unconsumed when public reports fail to load', async () => {
+    mocks.fetchReports.mockRejectedValue(new Error('offline'));
+    mocks.consumePendingIntent.mockReturnValue({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    render(<IncidentMap />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Arıza kayıtları yüklenemedi. Lütfen tekrar deneyin.',
+    );
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalledTimes(1));
+    expect(mocks.consumePendingIntent).not.toHaveBeenCalled();
+    expect(screen.queryByText('Bu arıza artık kullanılamıyor.')).not.toBeInTheDocument();
     expect(mocks.confirmReport).not.toHaveBeenCalled();
   });
 
