@@ -1,6 +1,7 @@
 export type AuthProviderName = 'google' | 'apple';
 
 export type PendingAuthIntent =
+  | { kind: 'account'; createdAt: number }
   | { kind: 'report'; createdAt: number }
   | { kind: 'confirm'; reportId: string; createdAt: number };
 
@@ -73,7 +74,7 @@ function isPendingAuthIntent(value: unknown): value is PendingAuthIntent {
 
   const candidate = value as Record<string, unknown>;
   if (typeof candidate.createdAt !== 'number') return false;
-  if (candidate.kind === 'report') return true;
+  if (candidate.kind === 'account' || candidate.kind === 'report') return true;
 
   return candidate.kind === 'confirm' && typeof candidate.reportId === 'string';
 }

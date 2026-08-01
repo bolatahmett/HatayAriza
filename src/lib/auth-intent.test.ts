@@ -38,4 +38,16 @@ describe('pending auth intent', () => {
     expect(consumeAuthReturnError(sessionStorage)).toBe(true);
     expect(consumeAuthReturnError(sessionStorage)).toBe(false);
   });
+
+  it('round-trips a non-action account sign-in without turning it into reporting', () => {
+    savePendingAuthIntent(sessionStorage, {
+      kind: 'account',
+      createdAt: 1_000,
+    });
+
+    expect(consumePendingAuthIntent(sessionStorage, 1_500)).toEqual({
+      kind: 'account',
+      createdAt: 1_000,
+    });
+  });
 });

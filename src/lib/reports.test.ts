@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   configured: vi.fn(() => true),
   from: vi.fn(),
+  getReportPhotoPublicUrl: vi.fn((path: string) => `https://photos.test/${path}`),
+  removeReportPhoto: vi.fn(),
   rpc: vi.fn(),
 }));
 
@@ -12,6 +14,11 @@ vi.mock('@/lib/supabase', () => ({
     from: mocks.from,
     rpc: mocks.rpc,
   },
+}));
+
+vi.mock('@/lib/storage', () => ({
+  getReportPhotoPublicUrl: mocks.getReportPhotoPublicUrl,
+  removeReportPhoto: mocks.removeReportPhoto,
 }));
 
 import {
@@ -44,22 +51,14 @@ function mockPublicRead(rows = [report]) {
   return { order, select };
 }
 
-function mockInsert(
-  result: { data: unknown; error: unknown } = { data: report, error: null },
-) {
-  const single = vi.fn().mockResolvedValue(result);
-  const select = vi.fn().mockReturnValue({ single });
-  const insert = vi.fn().mockReturnValue({ select });
-  mocks.from.mockReturnValue({ insert });
-  return { insert, select, single };
-}
-
 describe('account-based report data layer', () => {
   beforeEach(() => {
     localStorage.clear();
     mocks.configured.mockReturnValue(true);
     mocks.from.mockReset();
     mocks.rpc.mockReset();
+    mocks.getReportPhotoPublicUrl.mockClear();
+    mocks.removeReportPhoto.mockReset().mockResolvedValue(undefined);
   });
 
   it('reads only public report columns', async () => {
@@ -72,35 +71,47 @@ describe('account-based report data layer', () => {
     expect(columns).not.toContain('email');
   });
 
-  it('creates a report without client-supplied identity fields', async () => {
-    const { insert } = mockInsert();
+  it('creates a report through the server RPC without identity or arbitrary photo URL fields', async () => {
+    mocks.rpc.mockResolvedValue({ data: [{ ...report, photo_path: null }], error: null });
 
     await createReport({
       latitude: 36.2,
       longitude: 36.2,
       incident_type: 'Road',
       description: 'Köprü girişinde derin bir çukur var.',
-      photo_url: null,
-      status: 'OPEN',
+      photo_path: null,
     });
 
-    expect(insert).toHaveBeenCalledWith({
-      latitude: 36.2,
-      longitude: 36.2,
-      incident_type: 'Road',
-      description: 'Köprü girişinde derin bir çukur var.',
-      photo_url: null,
-      status: 'OPEN',
+    expect(mocks.rpc).toHaveBeenCalledWith('create_report', {
+      p_description: 'Köprü girişinde derin bir çukur var.',
+      p_incident_type: 'Road',
+      p_latitude: 36.2,
+      p_longitude: 36.2,
+      p_photo_path: null,
     });
-    expect(insert.mock.calls[0]?.[0]).not.toHaveProperty('device_id');
-    expect(insert.mock.calls[0]?.[0]).not.toHaveProperty('user_id');
+    expect(mocks.rpc.mock.calls[0]?.[1]).not.toHaveProperty('photo_url');
+    expect(mocks.rpc.mock.calls[0]?.[1]).not.toHaveProperty('device_id');
+    expect(mocks.rpc.mock.calls[0]?.[1]).not.toHaveProperty('user_id');
+  });
+
+  it('turns only an associated opaque photo path into the public report URL', async () => {
+    const row = { ...report, photo_url: null, photo_path: 'report-photo.jpg' };
+    mockPublicRead([row]);
+
+    const [result] = await fetchReports();
+
+    expect(result.photo_url).toBe('https://photos.test/report-photo.jpg');
+    expect(result).not.toHaveProperty('photo_path');
   });
 
   it('calls account-scoped action RPCs without device tokens', async () => {
     mocks.rpc
       .mockResolvedValueOnce({ data: report, error: null })
       .mockResolvedValueOnce({ data: report, error: null })
-      .mockResolvedValueOnce({ data: true, error: null });
+      .mockResolvedValueOnce({
+        data: [{ deleted: true, photo_path: null }],
+        error: null,
+      });
 
     await confirmReport('report-1');
     await unconfirmReport('report-1');
@@ -124,6 +135,28 @@ describe('account-based report data layer', () => {
     expect(Object.keys(mocks.rpc.mock.calls[2]?.[1] ?? {})).toEqual([
       'p_report_id',
     ]);
+    expect(mocks.removeReportPhoto).not.toHaveBeenCalled();
+  });
+
+  it('attempts owner-authorized Storage cleanup after deleting an associated report', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ deleted: true, photo_path: 'report-photo.jpg' }],
+      error: null,
+    });
+
+    await expect(deleteReport('report-1')).resolves.toBeUndefined();
+
+    expect(mocks.removeReportPhoto).toHaveBeenCalledWith('report-photo.jpg');
+  });
+
+  it('does not fail an owned report deletion when best-effort photo cleanup fails', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ deleted: true, photo_path: 'report-photo.jpg' }],
+      error: null,
+    });
+    mocks.removeReportPhoto.mockRejectedValue(new Error('storage offline'));
+
+    await expect(deleteReport('report-1')).resolves.toBeUndefined();
   });
 
   it('returns the authenticated account relationship state', async () => {
@@ -174,8 +207,7 @@ describe('account-based report data layer', () => {
         longitude: 36.2,
         incident_type: 'Road',
         description: 'Köprü girişinde derin bir çukur var.',
-        photo_url: null,
-        status: 'OPEN',
+        photo_path: null,
       }),
     ).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
     await expect(fetchMyReportState()).resolves.toEqual({
@@ -185,7 +217,7 @@ describe('account-based report data layer', () => {
   });
 
   it('maps the daily report limit to a stable citizen-facing error', async () => {
-    mockInsert({
+    mocks.rpc.mockResolvedValue({
       data: null,
       error: { code: 'P0001', message: 'DAILY_REPORT_LIMIT' },
     });
@@ -196,8 +228,7 @@ describe('account-based report data layer', () => {
         longitude: 36.2,
         incident_type: 'Road',
         description: 'Köprü girişinde derin bir çukur var.',
-        photo_url: null,
-        status: 'OPEN',
+        photo_path: null,
       }),
     ).rejects.toEqual(
       expect.objectContaining({
@@ -208,7 +239,7 @@ describe('account-based report data layer', () => {
   });
 
   it('maps an expired creation session to an authentication error', async () => {
-    mockInsert({
+    mocks.rpc.mockResolvedValue({
       data: null,
       error: { code: '42501', message: 'AUTH_REQUIRED' },
     });
@@ -219,8 +250,7 @@ describe('account-based report data layer', () => {
         longitude: 36.2,
         incident_type: 'Road',
         description: 'Köprü girişinde derin bir çukur var.',
-        photo_url: null,
-        status: 'OPEN',
+        photo_path: null,
       }),
     ).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
   });

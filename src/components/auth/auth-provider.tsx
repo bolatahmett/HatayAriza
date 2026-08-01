@@ -101,12 +101,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (intent) savePendingAuthIntent(window.sessionStorage, intent);
 
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider,
-        options: {
-          redirectTo: `${window.location.origin}/auth/callback?next=%2F`,
-        },
-      });
+      let error: Error | null;
+      try {
+        ({ error } = await supabase.auth.signInWithOAuth({
+          provider,
+          options: {
+            redirectTo: `${window.location.origin}/auth/callback?next=%2F`,
+          },
+        }));
+      } catch (cause) {
+        clearPendingAuthIntent(window.sessionStorage);
+        throw cause;
+      }
 
       if (error) {
         clearPendingAuthIntent(window.sessionStorage);

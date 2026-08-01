@@ -7,100 +7,193 @@ const sql = readFileSync(
   'utf8',
 );
 
-const getFunctionBody = (functionName: string) => {
+function getFunctionSql(schema: string, functionName: string) {
   const match = sql.match(
     new RegExp(
-      `create or replace function public\\.${functionName}\\b[\\s\\S]*?as \\$\\$([\\s\\S]*?)\\$\\$;`,
+      `create(?: or replace)? function ${schema}\\.${functionName}\\b[\\s\\S]*?as \\$\\$([\\s\\S]*?)\\$\\$;`,
       'i',
     ),
   );
+  if (!match) throw new Error(`Missing SQL function: ${schema}.${functionName}`);
+  return match[0];
+}
 
-  if (!match) {
-    throw new Error(`Missing SQL function: ${functionName}`);
-  }
-
-  return match[1];
-};
+function getPolicySql(policyName: string) {
+  const match = sql.match(
+    new RegExp(`create policy "${policyName}"[\\s\\S]*?;`, 'i'),
+  );
+  if (!match) throw new Error(`Missing SQL policy: ${policyName}`);
+  return match[0];
+}
 
 describe('Supabase migration security contract', () => {
-  it('enforces authenticated ownership and account-based action RPCs', () => {
-    expect(sql).toContain('add column if not exists user_id uuid');
-    expect(sql).toContain('default auth.uid()');
-    expect(sql).toContain(
-      'grant execute on function public.confirm_report(uuid) to authenticated',
-    );
-    expect(sql).toContain(
-      'grant execute on function public.get_my_report_state() to authenticated',
-    );
-    expect(sql).toContain("message = 'DAILY_REPORT_LIMIT'");
-    expect(sql).not.toMatch(
-      /grant execute on function public\.(confirm_report|unconfirm_report|delete_own_report)[^;]+to anon/i,
-    );
-    expect(sql).toContain('owner_id = (select auth.uid()::text)');
-    expect(sql).not.toContain('(storage.foldername(name))[1]');
-  });
-
-  it('keeps daily quota usage after reports or confirmations are removed', () => {
-    const prepareReport = getFunctionBody('prepare_authenticated_report');
-    const confirmReport = getFunctionBody('confirm_report');
-    const unconfirmReport = getFunctionBody('unconfirm_report');
-    const deleteReport = getFunctionBody('delete_own_report');
-
-    expect(sql).toContain('create schema if not exists private');
-    expect(sql).toContain(
-      'create table if not exists private.account_daily_usage',
-    );
+  it('keeps report, confirmation, and photo usage append-only per account and UTC day', () => {
+    expect(sql).toContain('create table if not exists private.account_daily_usage');
     expect(sql).toContain('primary key (user_id, usage_date)');
+    expect(sql).toContain('photo_upload_count integer not null default 0');
     expect(sql).toContain(
       'revoke all on table private.account_daily_usage from public, anon, authenticated',
     );
     expect(sql).not.toMatch(
       /grant\s+[^;]+on\s+(table\s+)?private\.account_daily_usage\s+to\s+(public|anon|authenticated)/i,
     );
-
-    expect(prepareReport).toContain(
-      'insert into private.account_daily_usage',
+    expect(sql).not.toMatch(
+      /update\s+private\.account_daily_usage[\s\S]*?set[\s\S]*?(report_count|confirmation_count|photo_upload_count)\s*=\s*0/i,
     );
-    expect(prepareReport).toContain('on conflict (user_id, usage_date)');
-    expect(prepareReport).toContain('report_count + 1');
-    expect(prepareReport).toContain('where usage.report_count < 10');
-    expect(prepareReport).not.toMatch(/select\s+count\s*\(\s*\*\s*\)/i);
-    expect(prepareReport).not.toContain('from public.reports');
-
-    expect(confirmReport).toContain(
-      'insert into private.account_daily_usage',
-    );
-    expect(confirmReport).toContain('on conflict (user_id, usage_date)');
-    expect(confirmReport).toContain('confirmation_count + 1');
-    expect(confirmReport).toContain('where usage.confirmation_count < 50');
-    expect(confirmReport).not.toMatch(/select\s+count\s*\(\s*\*\s*\)/i);
-
-    expect(unconfirmReport).not.toContain('private.account_daily_usage');
-    expect(deleteReport).not.toContain('private.account_daily_usage');
     expect(sql).not.toMatch(
       /(truncate|drop\s+table)\s+(table\s+)?(?:if\s+exists\s+)?private\.account_daily_usage/i,
     );
+  });
+
+  it('creates exact short-lived opaque reservations while atomically consuming the 10/day upload quota', () => {
+    expect(sql).toContain('create table if not exists private.report_photo_reservations');
+    expect(sql).toContain('object_path text not null unique');
+    expect(sql).toContain('expires_at timestamptz not null');
+    expect(sql).toContain('used_at timestamptz');
+    expect(sql).toContain('report_id uuid unique');
     expect(sql).toContain(
-      'on conflict (user_id, usage_date) do nothing;',
+      'revoke all on table private.report_photo_reservations from public, anon, authenticated',
+    );
+
+    const reserve = getFunctionSql('public', 'reserve_report_photo');
+    expect(reserve).toContain('security definer');
+    expect(reserve).toContain("set search_path = ''");
+    expect(reserve).toContain('insert into private.account_daily_usage');
+    expect(reserve).toContain('photo_upload_count = usage.photo_upload_count + 1');
+    expect(reserve).toContain('where usage.photo_upload_count < 10');
+    expect(reserve).toContain("message = 'DAILY_PHOTO_LIMIT'");
+    expect(reserve).toContain('insert into private.report_photo_reservations');
+    expect(reserve).toContain("pg_catalog.now() + interval '10 minutes'");
+    expect(reserve).toMatch(/'report-'\s*\|\|/i);
+    expect(reserve).not.toContain('current_user_id::text ||');
+    expect(sql).toContain(
+      'grant execute on function public.reserve_report_photo(text) to authenticated',
     );
     expect(sql).not.toMatch(
-      /update\s+private\.account_daily_usage[\s\S]*?set[\s\S]*?(report_count|confirmation_count)\s*=\s*0/i,
+      /grant execute on function public\.reserve_report_photo\([^;]+to anon/i,
     );
   });
 
-  it('allows authenticated owners to read only their uploaded photo metadata', () => {
-    expect(sql).toContain(
-      'drop policy if exists "Authenticated users read own report photo metadata" on storage.objects',
+  it('restricts Storage upload and deletion to the exact owner reservation lifecycle', () => {
+    for (const helperName of [
+      'can_upload_reserved_report_photo',
+      'can_delete_owned_report_photo',
+    ]) {
+      const helper = getFunctionSql('public', helperName);
+      expect(helper).toContain('security definer');
+      expect(helper).toContain("set search_path = ''");
+      expect(helper).toContain('private.report_photo_reservations');
+      expect(helper).toContain('auth.uid()');
+    }
+
+    const uploadPolicy = getPolicySql(
+      'Authenticated users upload reserved report photos',
+    );
+    expect(uploadPolicy).toContain("bucket_id = 'reports'");
+    expect(uploadPolicy).toContain('owner_id = (select auth.uid()::text)');
+    expect(uploadPolicy).toContain(
+      "public.can_upload_reserved_report_photo(name, metadata ->> 'mimetype')",
     );
 
-    const policy = sql.match(
-      /create policy "Authenticated users read own report photo metadata"[\s\S]*?;/i,
+    const deletePolicy = getPolicySql(
+      'Authenticated users delete owned report photos',
+    );
+    expect(deletePolicy).toContain('for delete');
+    expect(deletePolicy).toContain("bucket_id = 'reports'");
+    expect(deletePolicy).toContain('owner_id = (select auth.uid()::text)');
+    expect(deletePolicy).toContain(
+      'public.can_delete_owned_report_photo(name)',
+    );
+    expect(getFunctionSql('public', 'can_delete_owned_report_photo')).toContain(
+      'reservation.report_id is null',
+    );
+    expect(sql).not.toMatch(/delete\s+from\s+storage\.objects/i);
+  });
+
+  it('configures an idempotent public bucket with a 2MB raster allow-list and no SVG', () => {
+    const bucketUpsert = sql.match(
+      /insert into storage\.buckets[\s\S]*?on conflict \(id\) do update[\s\S]*?;/i,
     )?.[0];
-    expect(policy).toBeDefined();
-    expect(policy).toContain('on storage.objects');
-    expect(policy).toContain('for select');
-    expect(policy).toContain('to authenticated');
-    expect(policy).toContain("bucket_id = 'reports'");
-    expect(policy).toContain('owner_id = (select auth.uid()::text)');
+    expect(bucketUpsert).toBeDefined();
+    expect(bucketUpsert).toContain('file_size_limit');
+    expect(bucketUpsert).toContain('2000000');
+    expect(bucketUpsert).toContain('allowed_mime_types');
+    for (const mime of [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'image/heic',
+      'image/heif',
+    ]) {
+      expect(bucketUpsert).toContain(mime);
+    }
+    expect(bucketUpsert).not.toContain('image/svg+xml');
+  });
+
+  it('server-validates uploaded object existence and associates only the owner reservation', () => {
+    const createReport = getFunctionSql('public', 'create_report');
+    expect(createReport).toContain('security definer');
+    expect(createReport).toContain("set search_path = ''");
+    expect(createReport).toContain('private.report_photo_reservations');
+    expect(createReport).toContain('for update');
+    expect(createReport).toContain('storage.objects');
+    expect(createReport).toContain("storage_object.bucket_id = 'reports'");
+    expect(createReport).toContain(
+      'storage_object.owner_id = current_user_id::text',
+    );
+    expect(createReport).toContain("message = 'INVALID_PHOTO_RESERVATION'");
+    expect(createReport).toContain("message = 'PHOTO_NOT_UPLOADED'");
+    expect(createReport).toContain('pg_catalog.char_length(p_description) between 10 and 1000');
+    expect(createReport).toContain('p_latitude between -90 and 90');
+    expect(createReport).toContain('p_longitude between -180 and 180');
+    expect(createReport).toContain("message = 'INVALID_REPORT_INPUT'");
+    expect(createReport).toContain('insert into public.reports');
+    expect(createReport).toContain('photo_url');
+    expect(createReport).toContain('photo_path');
+    expect(createReport).toContain('update private.report_photo_reservations');
+    expect(createReport).toContain('used_at = pg_catalog.now()');
+    expect(createReport).toContain('report_id = created_report_id');
+    expect(createReport).not.toContain('p_photo_url');
+
+    expect(sql).toContain('revoke insert, update, delete on public.reports from anon, authenticated');
+    expect(sql).not.toMatch(/grant insert[^;]+public\.reports[^;]+to authenticated/i);
+    expect(sql).toContain(
+      'grant execute on function public.create_report(double precision, double precision, text, text, text) to authenticated',
+    );
+    expect(sql).not.toMatch(
+      /grant execute on function public\.create_report\([^;]+to anon/i,
+    );
+  });
+
+  it('returns an associated path on owned deletion and authorizes later Storage cleanup', () => {
+    const deleteReport = getFunctionSql('public', 'delete_own_report');
+    expect(deleteReport).toContain('returns table (deleted boolean, photo_path text)');
+    expect(deleteReport).toContain("set search_path = ''");
+    expect(deleteReport).toContain('r.user_id = current_user_id');
+    expect(deleteReport).toContain('returning r.photo_path into deleted_photo_path');
+
+    expect(sql).toContain(
+      'grant execute on function public.delete_own_report(uuid) to authenticated',
+    );
+    expect(sql).not.toMatch(
+      /grant execute on function public\.(confirm_report|unconfirm_report|delete_own_report)[^;]+to anon/i,
+    );
+  });
+
+  it('indexes ownership, association, and reservation policy lookups without exposing private data', () => {
+    expect(sql).toContain('create index if not exists reports_user_id_idx');
+    expect(sql).toContain('create unique index if not exists reports_photo_path_idx');
+    expect(sql).toContain(
+      'create index if not exists report_photo_reservations_user_expiry_idx',
+    );
+    expect(sql).toContain(
+      'create unique index if not exists report_confirmations_report_user_idx',
+    );
+    expect(sql).toContain(
+      'grant select (\n  id,\n  latitude,\n  longitude,\n  incident_type,\n  description,\n  photo_url,\n  photo_path,',
+    );
+    expect(sql).not.toMatch(/grant\s+select\s*\([^;]*(user_id|device_id|email)/i);
+    expect(sql).not.toContain('(storage.foldername(name))[1]');
+    expect(sql).toContain('alter table private.report_photo_reservations enable row level security');
   });
 });

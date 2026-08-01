@@ -33,6 +33,7 @@ import {
   fetchMyReportState,
   fetchReports,
   ReportActionError,
+  toPublicReport,
   unconfirmReport,
 } from '@/lib/reports';
 import type { AuthProviderName, PendingAuthIntent } from '@/lib/auth-intent';
@@ -41,7 +42,7 @@ import {
   saveReportDraft,
   type StoredReportDraft,
 } from '@/lib/report-draft-session';
-import { uploadReportPhoto } from '@/lib/storage';
+import { removeReportPhoto, uploadReportPhoto } from '@/lib/storage';
 import { supabase } from '@/lib/supabase';
 import type { IncidentType, Report } from '@/types/report';
 
@@ -273,7 +274,7 @@ export function IncidentMap() {
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'reports' },
         (payload) => {
-          const inserted = payload.new as Report;
+          const inserted = toPublicReport(payload.new);
           setReports((current) =>
             current.some((report) => report.id === inserted.id)
               ? current
@@ -285,7 +286,7 @@ export function IncidentMap() {
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'reports' },
         (payload) => {
-          const updated = payload.new as Report;
+          const updated = toPublicReport(payload.new);
           setReports((current) =>
             current.map((report) =>
               report.id === updated.id ? updated : report,
@@ -317,6 +318,10 @@ export function IncidentMap() {
       return;
     }
     startReport();
+  }
+
+  function requestAccountSignIn() {
+    openAuthSheet({ kind: 'account', createdAt: Date.now() });
   }
 
   const openAuthSheet = useCallback((intent: PendingAuthIntent) => {
@@ -430,19 +435,19 @@ export function IncidentMap() {
     }
     setSubmitting(true);
     setComposerError(null);
+    let uploadedPhotoPath: string | null = null;
 
     try {
-      const photoUrl = draft.photoFile
+      const uploadedPhoto = draft.photoFile
         ? await uploadReportPhoto(draft.photoFile)
         : null;
+      uploadedPhotoPath = uploadedPhoto?.path ?? null;
       const created = await createReport({
         latitude: selectedLocation.lat,
         longitude: selectedLocation.lng,
         incident_type: draft.incidentType,
         description: draft.description,
-        photo_url: photoUrl,
-        status: 'OPEN',
-        confirmation_count: 0,
+        photo_path: uploadedPhotoPath,
       });
 
       setReports((current) =>
@@ -459,12 +464,28 @@ export function IncidentMap() {
       setComposerOpen(false);
       setNotice({ tone: 'success', message: 'Bildiriminiz alındı.' });
     } catch (error) {
+      if (uploadedPhotoPath) {
+        try {
+          await removeReportPhoto(uploadedPhotoPath);
+        } catch {
+          // The reservation and quota remain append-only; later maintenance
+          // can remove an orphan if this best-effort Storage cleanup fails.
+        }
+      }
       const code = getErrorCode(error);
       if (code === 'AUTH_REQUIRED') {
         preserveDraftAndRequestAuth(draft);
         setComposerError('Arıza bildirmek için yeniden giriş yapmalısınız.');
       } else if (code === 'DAILY_REPORT_LIMIT') {
         setComposerError('Günlük arıza bildirim sınırına ulaştınız.');
+      } else if (code === 'PROCESSING' || code === 'PHOTO_INVALID') {
+        setComposerError(
+          'Fotoğraf işlenemedi veya doğrulanamadı. Lütfen yeniden seçin.',
+        );
+      } else if (code === 'STORAGE_QUOTA') {
+        setComposerError(
+          'Fotoğraf yükleme sınırına ulaşıldı. Lütfen daha sonra tekrar deneyin.',
+        );
       } else {
         setComposerError('Bildirim gönderilemedi. Lütfen tekrar deneyin.');
       }
@@ -519,6 +540,8 @@ export function IncidentMap() {
     pendingConfirmationOperationsRef.current.set(operationKey, operation.token);
     const actionStillCurrent = () =>
       currentConfirmationOperationRef.current?.token === operation.token &&
+      actionAccountStillCurrent();
+    const actionAccountStillCurrent = () =>
       currentAuthUserIdRef.current === actionUserId &&
       actionRelationshipUserId === actionUserId &&
       relationshipUserRef.current === actionRelationshipUserId;
@@ -537,16 +560,18 @@ export function IncidentMap() {
       setReports((current) =>
         current.map((report) => (report.id === reportId ? updated : report)),
       );
+      if (actionAccountStillCurrent()) {
+        setConfirmedReportIds((current) =>
+          alreadyConfirmed
+            ? current.filter((id) => id !== reportId)
+            : current.includes(reportId)
+              ? current
+              : [...current, reportId],
+        );
+      }
       if (!actionStillCurrent()) return;
       currentConfirmationOperationRef.current = null;
       setConfirmState('success');
-      setConfirmedReportIds((current) =>
-        alreadyConfirmed
-          ? current.filter((id) => id !== reportId)
-          : current.includes(reportId)
-            ? current
-            : [...current, reportId],
-      );
       setNotice(
         alreadyConfirmed
           ? { tone: 'success', message: 'Doğrulama geri alındı.' }
@@ -610,6 +635,8 @@ export function IncidentMap() {
     pendingConfirmationOperationsRef.current.set(operationKey, operation.token);
     const actionStillCurrent = () =>
       currentConfirmationOperationRef.current?.token === operation.token &&
+      actionAccountStillCurrent();
+    const actionAccountStillCurrent = () =>
       currentAuthUserIdRef.current === actionUserId &&
       actionRelationshipUserId === actionUserId &&
       relationshipUserRef.current === actionRelationshipUserId;
@@ -624,11 +651,13 @@ export function IncidentMap() {
       setReports((current) =>
         current.map((item) => (item.id === report.id ? updated : item)),
       );
+      if (actionAccountStillCurrent()) {
+        setConfirmedReportIds((current) =>
+          current.includes(report.id) ? current : [...current, report.id],
+        );
+      }
       if (!actionStillCurrent()) return;
       currentConfirmationOperationRef.current = null;
-      setConfirmedReportIds((current) =>
-        current.includes(report.id) ? current : [...current, report.id],
-      );
       setConfirmState('success');
       setNotice({
         tone: 'success',
@@ -763,6 +792,8 @@ export function IncidentMap() {
       setAuthSheetOpen(false);
       setAuthIntent(null);
       setPendingProvider(null);
+
+      if (intent.kind === 'account') return;
 
       if (intent.kind === 'report') {
         if (!draft) {
@@ -943,7 +974,7 @@ export function IncidentMap() {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <AccountControl
               email={user?.email}
-              onSignIn={requestStartReport}
+              onSignIn={requestAccountSignIn}
               onSignOut={() => void signOutAccount()}
               status={authStatus}
             />

@@ -1,17 +1,22 @@
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { readStorageJson, writeStorageJson } from '@/lib/safe-storage';
+import {
+  getReportPhotoPublicUrl,
+  removeReportPhoto,
+} from '@/lib/storage';
 import type { MyReportState, Report, ReportInsert } from '@/types/report';
 
 const TABLE = 'reports';
 const STORAGE_KEY = 'hatayariza-reports-v1';
 export const PUBLIC_REPORT_COLUMNS =
-  'id,latitude,longitude,incident_type,description,photo_url,status,confirmation_count,created_at,updated_at';
+  'id,latitude,longitude,incident_type,description,photo_url,photo_path,status,confirmation_count,created_at,updated_at';
 
 export type ReportActionErrorCode =
   | 'AUTH_REQUIRED'
   | 'ALREADY_CONFIRMED'
   | 'DAILY_LIMIT'
   | 'DAILY_REPORT_LIMIT'
+  | 'PHOTO_INVALID'
   | 'NOT_FOUND'
   | 'NOT_CONFIRMED'
   | 'FORBIDDEN'
@@ -104,19 +109,21 @@ export async function fetchReports(): Promise<Report[]> {
     .select(PUBLIC_REPORT_COLUMNS)
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return (data ?? []) as Report[];
+  return (data ?? []).map(toPublicReport);
 }
 
 export async function createReport(payload: ReportInsert): Promise<Report> {
   requireAuthenticatedBackend();
 
-  const { data, error } = await supabase!
-    .from(TABLE)
-    .insert(payload)
-    .select(PUBLIC_REPORT_COLUMNS)
-    .single();
+  const { data, error } = await supabase!.rpc('create_report', {
+    p_description: payload.description,
+    p_incident_type: payload.incident_type,
+    p_latitude: payload.latitude,
+    p_longitude: payload.longitude,
+    p_photo_path: payload.photo_path ?? null,
+  });
   if (error) throw mapCreateError(error);
-  return data as Report;
+  return requireReportRow(data);
 }
 
 export async function confirmReport(reportId: string): Promise<Report> {
@@ -146,8 +153,22 @@ export async function deleteReport(reportId: string): Promise<void> {
     p_report_id: reportId,
   });
   if (error) throw mapDeleteError(error);
-  if (data !== true) {
+  const result = Array.isArray(data) ? data[0] : data;
+  if (
+    !result ||
+    typeof result !== 'object' ||
+    (result as { deleted?: unknown }).deleted !== true
+  ) {
     throw new ReportActionError('NETWORK', 'Bildirim silinemedi.');
+  }
+  const photoPath = (result as { photo_path?: unknown }).photo_path;
+  if (typeof photoPath === 'string' && photoPath) {
+    try {
+      await removeReportPhoto(photoPath);
+    } catch {
+      // The report is already deleted. Storage cleanup is best-effort and the
+      // append-only reservation/quota remains intact for later maintenance.
+    }
   }
 }
 
@@ -190,7 +211,28 @@ function requireReportRow(data: unknown): Report {
   if (!report) {
     throw new ReportActionError('NOT_FOUND', 'Arıza kaydı bulunamadı.');
   }
-  return report as Report;
+  return toPublicReport(report);
+}
+
+export function toPublicReport(value: unknown): Report {
+  const row = value as Report & { photo_path?: unknown };
+  const photoPath =
+    typeof row.photo_path === 'string' && row.photo_path ? row.photo_path : null;
+
+  return {
+    id: row.id,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    incident_type: row.incident_type,
+    description: row.description,
+    photo_url: photoPath
+      ? getReportPhotoPublicUrl(photoPath)
+      : row.photo_url,
+    status: row.status,
+    confirmation_count: row.confirmation_count,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
 }
 
 function mapCreateError(error: { code?: string; message?: string }) {
@@ -200,6 +242,16 @@ function mapCreateError(error: { code?: string; message?: string }) {
     return new ReportActionError(
       'DAILY_REPORT_LIMIT',
       'Günlük arıza bildirim sınırına ulaştınız.',
+      { cause: error },
+    );
+  }
+  if (
+    error.message?.includes('INVALID_PHOTO_RESERVATION') ||
+    error.message?.includes('PHOTO_NOT_UPLOADED')
+  ) {
+    return new ReportActionError(
+      'PHOTO_INVALID',
+      'Fotoğraf doğrulanamadı. Lütfen fotoğrafı yeniden seçip deneyin.',
       { cause: error },
     );
   }

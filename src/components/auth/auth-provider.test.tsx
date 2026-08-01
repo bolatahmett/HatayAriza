@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Session } from '@supabase/supabase-js';
+import { useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,6 +36,7 @@ vi.mock('@/lib/supabase', () => ({
 
 function Probe() {
   const auth = useAuth();
+  const [signInError, setSignInError] = useState('');
 
   return (
     <div>
@@ -51,6 +53,19 @@ function Probe() {
       >
         Google ile gir
       </button>
+      <button
+        onClick={() =>
+          void auth
+            .signIn('apple', { kind: 'confirm', reportId: 'report-1', createdAt: 2_000 })
+            .catch((error: unknown) =>
+              setSignInError(error instanceof Error ? error.message : 'unknown'),
+            )
+        }
+        type="button"
+      >
+        Hatalı Apple girişi
+      </button>
+      {signInError ? <p role="alert">{signInError}</p> : null}
       <button onClick={() => void auth.signOut()} type="button">
         Çıkış yap
       </button>
@@ -171,6 +186,26 @@ describe('AuthProvider', () => {
       provider: 'google',
       options: { redirectTo: 'http://localhost:3000/auth/callback?next=%2F' },
     });
+  });
+
+  it('clears the persisted intent when OAuth rejects before returning a result', async () => {
+    mocks.getSession.mockResolvedValue({ data: { session: null } });
+    mocks.signInWithOAuth.mockRejectedValue(new Error('OAuth ağına ulaşılamadı'));
+    const user = userEvent.setup();
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await screen.findByText('anonymous');
+
+    await user.click(screen.getByRole('button', { name: 'Hatalı Apple girişi' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'OAuth ağına ulaşılamadı',
+    );
+    expect(consumePendingAuthIntent(sessionStorage, 2_000)).toBeNull();
   });
 
   it('clears pending intent and the report draft when auth state signs out', async () => {

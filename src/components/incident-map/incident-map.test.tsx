@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   confirmReport: vi.fn(),
   unconfirmReport: vi.fn(),
   deleteReport: vi.fn(),
+  removeReportPhoto: vi.fn(),
   uploadReportPhoto: vi.fn(),
   useAuth: vi.fn(),
   signIn: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock('@/components/auth/auth-provider', () => ({
 }));
 
 vi.mock('@/lib/storage', () => ({
+  removeReportPhoto: mocks.removeReportPhoto,
   uploadReportPhoto: mocks.uploadReportPhoto,
 }));
 
@@ -224,6 +226,7 @@ describe('IncidentMap citizen reporting flow', () => {
     mocks.clearAuthReturnError.mockReset();
     mocks.useAuth.mockReset().mockImplementation(() => authValue());
     mocks.uploadReportPhoto.mockReset();
+    mocks.removeReportPhoto.mockReset().mockResolvedValue(undefined);
     mocks.flyTo.mockReset();
     mocks.searchPlaces.mockReset().mockResolvedValue([]);
   });
@@ -575,6 +578,38 @@ describe('IncidentMap citizen reporting flow', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('associates the reserved photo path and cleans it up when report creation fails', async () => {
+    const reservedPhoto = {
+      path: 'report-12345678-1234-4234-8234-123456789abc.jpg',
+    };
+    mocks.uploadReportPhoto.mockResolvedValue(reservedPhoto);
+    mocks.createReport.mockRejectedValue(new Error('report insert failed'));
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await screen.findByText('HatayArıza');
+    await user.click(screen.getByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    await user.type(
+      screen.getByLabelText('Açıklama'),
+      'Fotoğraflı arıza oluşturulamadı.',
+    );
+    await user.upload(
+      screen.getByLabelText('Fotoğraf ekle (isteğe bağlı)'),
+      new File(['photo'], 'road.jpg', { type: 'image/jpeg' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    expect(mocks.createReport).toHaveBeenCalledWith(
+      expect.objectContaining({ photo_path: reservedPhoto.path }),
+    );
+    expect(mocks.createReport.mock.calls[0]?.[0]).not.toHaveProperty('photo_url');
+    expect(mocks.removeReportPhoto).toHaveBeenCalledWith(reservedPhoto.path);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bildirim gönderilemedi. Lütfen tekrar deneyin.',
+    );
+  });
+
   it('gates an anonymous report and preserves the Google report intent', async () => {
     mocks.useAuth.mockImplementation(() =>
       authValue({ status: 'anonymous', user: null }),
@@ -593,6 +628,33 @@ describe('IncidentMap citizen reporting flow', () => {
       kind: 'report',
       createdAt: expect.any(Number),
     });
+  });
+
+  it('uses a non-action intent for the account sign-in control and does not start a report after login', async () => {
+    let currentAuth = authValue({ status: 'anonymous', user: null });
+    mocks.useAuth.mockImplementation(() => currentAuth);
+    const user = userEvent.setup();
+    const view = render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Giriş yap' }));
+    await user.click(screen.getByRole('button', { name: 'Google ile devam et' }));
+
+    expect(mocks.signIn).toHaveBeenCalledWith('google', {
+      kind: 'account',
+      createdAt: expect.any(Number),
+    });
+
+    currentAuth = authValue();
+    view.rerender(<IncidentMap />);
+    await waitFor(() => expect(mocks.fetchMyReportState).toHaveBeenCalled());
+
+    expect(
+      screen.queryByText('Haritada arızanın olduğu noktaya dokunun.'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: 'Arıza detayları' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Bu arıza artık kullanılamıyor.')).not.toBeInTheDocument();
   });
 
   it('gates an anonymous confirmation and preserves the Apple target', async () => {
@@ -1162,6 +1224,12 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(mocks.confirmReport).toHaveBeenCalledTimes(2);
 
     await act(async () => resolveA({ ...seedReport, confirmation_count: 3 }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+
+    await user.click(screen.getByRole('button', { name: 'Yol arızasını seç' }));
+    expect(screen.getByRole('button', { name: 'Doğrulamayı geri al' })).toBeVisible();
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('idle');
+    await user.click(screen.getByRole('button', { name: 'Diğer arızayı seç' }));
     expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
 
     await act(async () => resolveB({ ...otherReport, confirmation_count: 3 }));

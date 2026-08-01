@@ -20,10 +20,10 @@ export type Report = {
   device_id?: string;
 };
 
-export type ReportInsert = Omit<
+export type ReportInsert = Pick<
   Report,
-  'id' | 'created_at' | 'updated_at' | 'confirmation_count' | 'device_id'
-> & { confirmation_count?: number };
+  'latitude' | 'longitude' | 'incident_type' | 'description'
+> & { photo_path?: string | null };
 
 export type MyReportState = {
   ownedReportIds: string[];
