@@ -87,10 +87,14 @@ vi.mock('@/components/incident-map/map-canvas', () => ({
         <button onClick={() => onReportSelect('demo-road-1')} type="button">
           Yol arızasını seç
         </button>
+        <button onClick={() => onReportSelect('water-other')} type="button">
+          Diğer arızayı seç
+        </button>
         {selectedReportId ? (
           <section aria-label="Test arıza popup">
             <span>{selectedReportId}</span>
             <button
+              disabled={confirmState === 'loading'}
               onClick={() => onToggleConfirmation(selectedReportId)}
               type="button"
             >
@@ -126,6 +130,15 @@ const seedReport: Report = {
   created_at: '2026-07-30T09:00:00.000Z',
   updated_at: '2026-07-30T09:00:00.000Z',
   device_id: 'demo',
+};
+
+const otherReport: Report = {
+  ...seedReport,
+  id: 'water-other',
+  incident_type: 'Water',
+  description: 'İkinci rapordaki su arızası.',
+  latitude: 36.21,
+  longitude: 36.19,
 };
 
 function authValue(
@@ -1127,6 +1140,95 @@ describe('IncidentMap citizen reporting flow', () => {
       'Doğrulama gönderilemedi. Lütfen tekrar deneyin.',
     );
     expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('error');
+  });
+
+  it('keeps report B loading when stale report A completes in the same account', async () => {
+    mocks.fetchReports.mockResolvedValue([seedReport, otherReport]);
+    let resolveA!: (report: Report) => void;
+    let resolveB!: (report: Report) => void;
+    mocks.confirmReport
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveA = resolve; }),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveB = resolve; }),
+      );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await user.click(screen.getByRole('button', { name: 'Diğer arızayı seç' }));
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(2);
+
+    await act(async () => resolveA({ ...seedReport, confirmation_count: 3 }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+
+    await act(async () => resolveB({ ...otherReport, confirmation_count: 3 }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('success');
+    expect(screen.getByRole('region', { name: 'Test arıza popup' })).toHaveTextContent(
+      otherReport.id,
+    );
+  });
+
+  it('shows a pending report as loading after selecting away and back', async () => {
+    mocks.fetchReports.mockResolvedValue([seedReport, otherReport]);
+    mocks.confirmReport.mockImplementationOnce(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await user.click(screen.getByRole('button', { name: 'Diğer arızayı seç' }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('idle');
+    await user.click(screen.getByRole('button', { name: 'Yol arızasını seç' }));
+
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+    expect(screen.getByRole('button', { name: 'Bu arıza devam ediyor' })).toBeDisabled();
+  });
+
+  it('does not send a duplicate RPC after returning to the same pending report', async () => {
+    mocks.fetchReports.mockResolvedValue([seedReport, otherReport]);
+    mocks.confirmReport.mockImplementationOnce(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await openSelectedReport(user);
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    await user.click(screen.getByRole('button', { name: 'Diğer arızayı seç' }));
+    await user.click(screen.getByRole('button', { name: 'Yol arızasını seç' }));
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps interactive B loading when stale resumed A completes in the same account', async () => {
+    mocks.fetchReports.mockResolvedValue([seedReport, otherReport]);
+    mocks.consumePendingIntent.mockReturnValueOnce({
+      kind: 'confirm',
+      reportId: seedReport.id,
+      createdAt: Date.now(),
+    });
+    let resolveResume!: (report: Report) => void;
+    let resolveInteractive!: (report: Report) => void;
+    mocks.confirmReport
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveResume = resolve; }),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveInteractive = resolve; }),
+      );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+    await waitFor(() => expect(mocks.confirmReport).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole('button', { name: 'Diğer arızayı seç' }));
+    await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
+    expect(mocks.confirmReport).toHaveBeenCalledTimes(2);
+
+    await act(async () => resolveResume({ ...seedReport, confirmation_count: 3 }));
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('loading');
+    await act(async () =>
+      resolveInteractive({ ...otherReport, confirmation_count: 3 }),
+    );
+    expect(screen.getByLabelText('Test doğrulama durumu')).toHaveTextContent('success');
   });
 
   it('keeps a pending confirmation unconsumed when public reports fail to load', async () => {

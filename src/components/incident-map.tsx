@@ -55,6 +55,13 @@ export function IncidentMap() {
   const resumedUserRef = useRef<string | null>(null);
   const relationshipUserRef = useRef<string | null>(null);
   const deletionUserRef = useRef<string | null>(null);
+  const confirmationSequenceRef = useRef(0);
+  const currentConfirmationOperationRef = useRef<{
+    token: number;
+    userId: string;
+    relationshipUserId: string | null;
+    reportId: string;
+  } | null>(null);
   const {
     status: authStatus,
     user,
@@ -92,6 +99,7 @@ export function IncidentMap() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState>('idle');
   const [confirmStateOwner, setConfirmStateOwner] = useState<{
+    token: number;
     userId: string;
     reportId: string;
   } | null>(null);
@@ -133,7 +141,10 @@ export function IncidentMap() {
   const visibleConfirmState =
     relationshipStateCurrent &&
     confirmStateOwner?.userId === authUserId &&
-    confirmStateOwner.reportId === selectedReportId
+    confirmStateOwner.reportId === selectedReportId &&
+    (confirmState !== 'loading' ||
+      currentConfirmationOperationRef.current?.token ===
+        confirmStateOwner.token)
       ? confirmState
       : 'idle';
 
@@ -174,6 +185,12 @@ export function IncidentMap() {
     let active = true;
     if (deletionUserRef.current !== authUserId) {
       deletionUserRef.current = null;
+    }
+    if (
+      currentConfirmationOperationRef.current &&
+      currentConfirmationOperationRef.current.userId !== authUserId
+    ) {
+      currentConfirmationOperationRef.current = null;
     }
     if (authStatus !== 'authenticated' || !authUserId) {
       resumedUserRef.current = null;
@@ -349,6 +366,7 @@ export function IncidentMap() {
       setAuthSheetOpen(false);
       setRestoredDraft(null);
       deletionUserRef.current = null;
+      currentConfirmationOperationRef.current = null;
       setConfirmStateOwner(null);
     }
   }
@@ -366,7 +384,6 @@ export function IncidentMap() {
 
   function selectReport(reportId: string | null) {
     setSelectedReportId(reportId);
-    setConfirmState('idle');
     if (!reportId) return;
     const report = reports.find((item) => item.id === reportId);
     if (report) {
@@ -378,7 +395,6 @@ export function IncidentMap() {
   function selectReportFromList(report: Report) {
     setSelectedIncidentType(report.incident_type);
     setSelectedReportId(report.id);
-    setConfirmState('idle');
     focusReport(report);
   }
 
@@ -481,12 +497,28 @@ export function IncidentMap() {
     }
     const actionUserId = authUserId;
     const actionRelationshipUserId = relationshipUserRef.current;
+    const pendingOperation = currentConfirmationOperationRef.current;
+    if (
+      pendingOperation?.userId === actionUserId &&
+      pendingOperation.reportId === reportId
+    ) {
+      return;
+    }
+    const operation = {
+      token: ++confirmationSequenceRef.current,
+      userId: actionUserId,
+      relationshipUserId: actionRelationshipUserId,
+      reportId,
+    };
+    currentConfirmationOperationRef.current = operation;
     const actionStillCurrent = () =>
+      currentConfirmationOperationRef.current?.token === operation.token &&
       currentAuthUserIdRef.current === actionUserId &&
       actionRelationshipUserId === actionUserId &&
       relationshipUserRef.current === actionRelationshipUserId;
     const alreadyConfirmed = activeConfirmedReportIds.includes(reportId);
     setConfirmStateOwner({
+      token: operation.token,
       userId: actionUserId,
       reportId,
     });
@@ -500,6 +532,7 @@ export function IncidentMap() {
         current.map((report) => (report.id === reportId ? updated : report)),
       );
       if (!actionStillCurrent()) return;
+      currentConfirmationOperationRef.current = null;
       setConfirmState('success');
       setConfirmedReportIds((current) =>
         alreadyConfirmed
@@ -518,6 +551,7 @@ export function IncidentMap() {
       );
     } catch (error) {
       if (!actionStillCurrent()) return;
+      currentConfirmationOperationRef.current = null;
       setConfirmState('error');
       const code = getErrorCode(error);
       setNotice({
@@ -544,11 +578,27 @@ export function IncidentMap() {
     actionUserId: string,
     actionRelationshipUserId: string | null,
   ) => {
+    const pendingOperation = currentConfirmationOperationRef.current;
+    if (
+      pendingOperation?.userId === actionUserId &&
+      pendingOperation.reportId === report.id
+    ) {
+      return;
+    }
+    const operation = {
+      token: ++confirmationSequenceRef.current,
+      userId: actionUserId,
+      relationshipUserId: actionRelationshipUserId,
+      reportId: report.id,
+    };
+    currentConfirmationOperationRef.current = operation;
     const actionStillCurrent = () =>
+      currentConfirmationOperationRef.current?.token === operation.token &&
       currentAuthUserIdRef.current === actionUserId &&
       actionRelationshipUserId === actionUserId &&
       relationshipUserRef.current === actionRelationshipUserId;
     setConfirmStateOwner({
+      token: operation.token,
       userId: actionUserId,
       reportId: report.id,
     });
@@ -559,6 +609,7 @@ export function IncidentMap() {
         current.map((item) => (item.id === report.id ? updated : item)),
       );
       if (!actionStillCurrent()) return;
+      currentConfirmationOperationRef.current = null;
       setConfirmedReportIds((current) =>
         current.includes(report.id) ? current : [...current, report.id],
       );
@@ -569,6 +620,7 @@ export function IncidentMap() {
       });
     } catch (error) {
       if (!actionStillCurrent()) return;
+      currentConfirmationOperationRef.current = null;
       const code = getErrorCode(error);
       if (code === 'ALREADY_CONFIRMED') {
         setConfirmedReportIds((current) =>
@@ -719,7 +771,6 @@ export function IncidentMap() {
       }
       setSelectedIncidentType(report.incident_type);
       setSelectedReportId(report.id);
-      setConfirmState('idle');
       focusReport(report);
       if (!alreadyConfirmed) {
         void resumeConfirmation(
