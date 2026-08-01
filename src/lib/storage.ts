@@ -15,10 +15,7 @@ export class PhotoUploadError extends Error {
   }
 }
 
-export async function uploadReportPhoto(
-  file: File,
-  userId: string,
-): Promise<string> {
+export async function uploadReportPhoto(file: File): Promise<string> {
   const blob = await compressImage(file);
   if (!isSupabaseConfigured() || !supabase) {
     throw new PhotoUploadError(
@@ -28,7 +25,8 @@ export async function uploadReportPhoto(
   }
 
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '-');
-  const path = `${userId}/${Date.now()}-${safeName}`;
+  const objectId = globalThis.crypto.randomUUID();
+  const path = `${Date.now()}-${objectId}-${safeName}`;
   const bucket = supabase.storage.from('reports');
   const { error } = await bucket.upload(path, blob, {
     cacheControl: '3600',
@@ -37,10 +35,7 @@ export async function uploadReportPhoto(
   });
 
   if (error) {
-    const statusCode = Number(
-      (error as { statusCode?: string | number }).statusCode,
-    );
-    if (statusCode === 401) {
+    if (isStorageAuthError(error)) {
       throw new PhotoUploadError(
         'AUTH_REQUIRED',
         'Fotoğraf yüklemek için yeniden giriş yapmalısınız.',
@@ -56,6 +51,29 @@ export async function uploadReportPhoto(
 
   const { data } = bucket.getPublicUrl(path);
   return data.publicUrl;
+}
+
+function isStorageAuthError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as {
+    statusCode?: string | number;
+    status?: string | number;
+    code?: string;
+    message?: string;
+    error?: string;
+  };
+  const status = Number(value.statusCode ?? value.status);
+  if (status === 401 || status === 403) return true;
+
+  const authDetails = [value.code, value.message, value.error]
+    .filter((item): item is string => typeof item === 'string')
+    .join(' ')
+    .toLowerCase();
+  return (
+    authDetails.includes('pgrst301') ||
+    authDetails.includes('jwt expired') ||
+    authDetails.includes('invalid jwt')
+  );
 }
 
 async function compressImage(file: File): Promise<Blob> {

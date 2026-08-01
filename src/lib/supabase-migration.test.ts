@@ -36,9 +36,8 @@ describe('Supabase migration security contract', () => {
     expect(sql).not.toMatch(
       /grant execute on function public\.(confirm_report|unconfirm_report|delete_own_report)[^;]+to anon/i,
     );
-    expect(sql).toContain(
-      '(storage.foldername(name))[1] = (select auth.uid()::text)',
-    );
+    expect(sql).toContain('owner_id = (select auth.uid()::text)');
+    expect(sql).not.toContain('(storage.foldername(name))[1]');
   });
 
   it('keeps daily quota usage after reports or confirmations are removed', () => {

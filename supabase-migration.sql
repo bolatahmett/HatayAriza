@@ -394,5 +394,5 @@ create policy "Authenticated users upload own report photos"
   to authenticated
   with check (
     bucket_id = 'reports'
-    and (storage.foldername(name))[1] = (select auth.uid()::text)
+    and owner_id = (select auth.uid()::text)
   );
