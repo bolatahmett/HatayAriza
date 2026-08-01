@@ -76,17 +76,19 @@ export async function uploadReportPhoto(
   }
 
   const bucket = supabase!.storage.from(REPORT_PHOTO_BUCKET);
-  const { error } = await bucket.upload(path, blob, {
-    cacheControl: '3600',
-    upsert: false,
-    contentType,
-  });
+  let error: unknown;
+  try {
+    ({ error } = await bucket.upload(path, blob, {
+      cacheControl: '3600',
+      upsert: false,
+      contentType,
+    }));
+  } catch (cause) {
+    await bestEffortRemoveReportPhoto(path);
+    throw mapStorageError(cause, 'upload');
+  }
   if (error) {
-    try {
-      await bucket.remove([path]);
-    } catch {
-      // The reservation stays append-only even if cleanup cannot be reached.
-    }
+    await bestEffortRemoveReportPhoto(path);
     throw mapStorageError(error, 'upload');
   }
 
@@ -126,7 +128,7 @@ function requireStorage(): void {
 }
 
 function mapStorageError(
-  error: { code?: string; message?: string; status?: number | string; statusCode?: number | string },
+  error: unknown,
   stage: 'reserve' | 'upload' | 'remove',
 ): PhotoUploadError {
   if (isStorageAuthError(error)) {
@@ -136,7 +138,16 @@ function mapStorageError(
       { cause: error },
     );
   }
-  const details = `${error.code ?? ''} ${error.message ?? ''}`.toLowerCase();
+  const value =
+    error && typeof error === 'object'
+      ? (error as {
+          code?: string;
+          message?: string;
+          status?: number | string;
+          statusCode?: number | string;
+        })
+      : {};
+  const details = `${value.code ?? ''} ${value.message ?? ''}`.toLowerCase();
   if (details.includes('daily_photo_limit')) {
     return new PhotoUploadError(
       'STORAGE_QUOTA',
@@ -147,7 +158,7 @@ function mapStorageError(
   if (
     details.includes('payload too large') ||
     details.includes('maximum allowed size') ||
-    Number(error.statusCode ?? error.status) === 413
+    Number(value.statusCode ?? value.status) === 413
   ) {
     return new PhotoUploadError(
       'STORAGE_QUOTA',
@@ -162,6 +173,14 @@ function mapStorageError(
       : 'Fotoğraf yüklenemedi. Lütfen tekrar deneyin.',
     { cause: error },
   );
+}
+
+async function bestEffortRemoveReportPhoto(path: string): Promise<void> {
+  try {
+    await removeReportPhoto(path);
+  } catch {
+    // The reservation and its consumed quota intentionally remain append-only.
+  }
 }
 
 function isStorageAuthError(error: unknown): boolean {

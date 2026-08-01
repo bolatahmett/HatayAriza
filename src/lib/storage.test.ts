@@ -149,6 +149,21 @@ describe('reserved report photo storage', () => {
     expect(mocks.remove).toHaveBeenCalledWith([reservedPath]);
   });
 
+  it('attempts owner cleanup when upload rejects with a transport failure', async () => {
+    mocks.upload.mockRejectedValue(new Error('connection reset'));
+
+    await expect(
+      uploadReportPhoto(
+        new File(['photo'], 'street.jpg', { type: 'image/jpeg' }),
+      ),
+    ).rejects.toMatchObject({
+      code: 'NETWORK',
+      message: expect.stringMatching(/yüklenemedi/i),
+    });
+
+    expect(mocks.remove).toHaveBeenCalledWith([reservedPath]);
+  });
+
   it('removes only the exact reserved path through the owner-authorized Storage API', async () => {
     await expect(removeReportPhoto(reservedPath)).resolves.toBeUndefined();
 

@@ -255,22 +255,33 @@ $$;
 revoke all on function public.can_upload_reserved_report_photo(text, text) from public;
 grant execute on function public.can_upload_reserved_report_photo(text, text) to authenticated;
 
-create or replace function public.can_delete_owned_report_photo(
+drop policy if exists "Authenticated users delete owned report photos" on storage.objects;
+drop function if exists public.can_delete_owned_report_photo(text);
+create function public.can_delete_owned_report_photo(
   p_object_path text
 )
 returns boolean
-language sql
-stable
+language plpgsql
+volatile
 security definer
 set search_path = ''
 as $$
-  select exists (
-    select 1
+declare
+  associated_report_id uuid;
+begin
+  select reservation.report_id
+    into associated_report_id
     from private.report_photo_reservations reservation
-    where reservation.user_id = auth.uid()
-      and reservation.object_path = p_object_path
-      and reservation.report_id is null
-  );
+   where reservation.user_id = auth.uid()
+     and reservation.object_path = p_object_path
+   for update;
+
+  if not found then
+    return false;
+  end if;
+
+  return associated_report_id is null;
+end;
 $$;
 
 revoke all on function public.can_delete_owned_report_photo(text) from public;

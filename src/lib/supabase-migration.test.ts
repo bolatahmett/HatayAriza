@@ -104,8 +104,26 @@ describe('Supabase migration security contract', () => {
     expect(deletePolicy).toContain(
       'public.can_delete_owned_report_photo(name)',
     );
-    expect(getFunctionSql('public', 'can_delete_owned_report_photo')).toContain(
-      'reservation.report_id is null',
+    const deleteHelper = getFunctionSql(
+      'public',
+      'can_delete_owned_report_photo',
+    );
+    expect(deleteHelper).toContain('language plpgsql');
+    expect(deleteHelper).toContain('volatile');
+    expect(deleteHelper).toContain('select reservation.report_id');
+    expect(deleteHelper).toContain('reservation.user_id = auth.uid()');
+    expect(deleteHelper).toContain('reservation.object_path = p_object_path');
+    expect(deleteHelper).toContain('for update');
+    expect(deleteHelper).toContain('return associated_report_id is null');
+    expect(deleteHelper).not.toMatch(
+      /where[\s\S]*reservation\.report_id\s+is\s+null[\s\S]*for update/i,
+    );
+    expect(sql.indexOf(
+      'drop policy if exists "Authenticated users delete owned report photos" on storage.objects',
+    )).toBeLessThan(
+      sql.indexOf(
+        'drop function if exists public.can_delete_owned_report_photo(text)',
+      ),
     );
     expect(sql).not.toMatch(/delete\s+from\s+storage\.objects/i);
   });
