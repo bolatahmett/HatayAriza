@@ -47,6 +47,30 @@ describe('report composer', () => {
     expect(field).toHaveAttribute('aria-describedby', feedback.id);
   });
 
+  it('rejects descriptions shorter than the database minimum', async () => {
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ReportComposer
+        error={null}
+        location={{ lng: 36.2, lat: 36.2 }}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+        open
+        submitting={false}
+      />,
+    );
+
+    await user.type(screen.getByLabelText('Açıklama'), 'Su yok');
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    const field = screen.getByLabelText('Açıklama');
+    const feedback = screen.getByText('Açıklama en az 10 karakter olmalıdır.');
+    expect(feedback).toBeVisible();
+    expect(field).toHaveAttribute('aria-describedby', feedback.id);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('submits the selected type and keeps values when submission fails', async () => {
     const onSubmit = vi.fn().mockRejectedValue(new Error('network'));
     const user = userEvent.setup();

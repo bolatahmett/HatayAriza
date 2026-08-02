@@ -64,6 +64,10 @@ export function ReportComposer({
       setDescriptionError('Sorunu kısaca açıklayın.');
       return;
     }
+    if (cleanDescription.length < 10) {
+      setDescriptionError('Açıklama en az 10 karakter olmalıdır.');
+      return;
+    }
     if (!location) return;
 
     setDescriptionError(null);
@@ -171,9 +175,13 @@ export function ReportComposer({
                 className="min-h-28 w-full resize-y rounded-2xl border border-ink/15 bg-white px-3.5 py-3 text-sm leading-6 text-ink shadow-sm placeholder:text-ink/35 focus:border-terracotta focus:outline-none focus:ring-2 focus:ring-terracotta/20"
                 id="report-description"
                 maxLength={500}
+                minLength={10}
                 onChange={(event) => {
                   setDescription(event.target.value);
-                  if (descriptionError && event.target.value.trim()) {
+                  if (
+                    descriptionError &&
+                    event.target.value.trim().length >= 10
+                  ) {
                     setDescriptionError(null);
                   }
                 }}

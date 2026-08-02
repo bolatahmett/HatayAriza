@@ -478,6 +478,8 @@ export function IncidentMap() {
         setComposerError('Arıza bildirmek için yeniden giriş yapmalısınız.');
       } else if (code === 'DAILY_REPORT_LIMIT') {
         setComposerError('Günlük arıza bildirim sınırına ulaştınız.');
+      } else if (code === 'INVALID_INPUT') {
+        setComposerError('Konumu ve açıklamayı kontrol edip tekrar deneyin.');
       } else if (code === 'PROCESSING' || code === 'PHOTO_INVALID') {
         setComposerError(
           'Fotoğraf işlenemedi veya doğrulanamadı. Lütfen yeniden seçin.',

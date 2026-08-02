@@ -1444,6 +1444,29 @@ describe('IncidentMap citizen reporting flow', () => {
     );
   });
 
+  it('keeps the form and explains rejected report input', async () => {
+    mocks.createReport.mockRejectedValue(
+      Object.assign(new Error('invalid input'), { code: 'INVALID_INPUT' }),
+    );
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Arıza Bildir' }));
+    await user.click(screen.getByRole('button', { name: 'Haritada konum seç' }));
+    await user.type(
+      screen.getByLabelText('Açıklama'),
+      'Konumu doğrulanamayan su arızası',
+    );
+    await user.click(screen.getByRole('button', { name: 'Bildirimi gönder' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Konumu ve açıklamayı kontrol edip tekrar deneyin.',
+    );
+    expect(screen.getByLabelText('Açıklama')).toHaveValue(
+      'Konumu doğrulanamayan su arızası',
+    );
+  });
+
   it('restores an expired-session draft and asks for photo re-selection after OAuth', async () => {
     mocks.uploadReportPhoto.mockRejectedValue(
       Object.assign(new Error('expired'), { code: 'AUTH_REQUIRED' }),

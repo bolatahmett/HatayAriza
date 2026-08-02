@@ -238,6 +238,28 @@ describe('account-based report data layer', () => {
     );
   });
 
+  it('maps rejected report input to a stable validation error', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: { code: '22023', message: 'INVALID_REPORT_INPUT' },
+    });
+
+    await expect(
+      createReport({
+        latitude: 36.2,
+        longitude: 36.2,
+        incident_type: 'Road',
+        description: 'Köprü girişinde derin bir çukur var.',
+        photo_path: null,
+      }),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        code: 'INVALID_INPUT',
+        message: 'Konumu ve açıklamayı kontrol edip tekrar deneyin.',
+      }),
+    );
+  });
+
   it('maps an expired creation session to an authentication error', async () => {
     mocks.rpc.mockResolvedValue({
       data: null,

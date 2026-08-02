@@ -16,6 +16,7 @@ export type ReportActionErrorCode =
   | 'ALREADY_CONFIRMED'
   | 'DAILY_LIMIT'
   | 'DAILY_REPORT_LIMIT'
+  | 'INVALID_INPUT'
   | 'PHOTO_INVALID'
   | 'NOT_FOUND'
   | 'NOT_CONFIRMED'
@@ -242,6 +243,13 @@ function mapCreateError(error: { code?: string; message?: string }) {
     return new ReportActionError(
       'DAILY_REPORT_LIMIT',
       'Günlük arıza bildirim sınırına ulaştınız.',
+      { cause: error },
+    );
+  }
+  if (error.message?.includes('INVALID_REPORT_INPUT')) {
+    return new ReportActionError(
+      'INVALID_INPUT',
+      'Konumu ve açıklamayı kontrol edip tekrar deneyin.',
       { cause: error },
     );
   }
