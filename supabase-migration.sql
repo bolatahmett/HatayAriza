@@ -154,7 +154,7 @@ set search_path = ''
 as $$
 declare
   current_user_id uuid := auth.uid();
-  normalized_content_type text := pg_catalog.lower(pg_catalog.coalesce(p_content_type, ''));
+  normalized_content_type text := pg_catalog.lower(coalesce(p_content_type, ''));
   daily_photo_total integer;
   reserved_object_path text;
   reserved_expires_at timestamptz := pg_catalog.now() + interval '10 minutes';
@@ -246,7 +246,7 @@ as $$
     from private.report_photo_reservations reservation
     where reservation.user_id = auth.uid()
       and reservation.object_path = p_object_path
-      and reservation.mime_type = pg_catalog.lower(pg_catalog.coalesce(p_mime_type, ''))
+      and reservation.mime_type = pg_catalog.lower(coalesce(p_mime_type, ''))
       and reservation.used_at is null
       and reservation.expires_at > pg_catalog.now()
   );
@@ -352,7 +352,7 @@ begin
          and storage_object.name = p_photo_path
          and storage_object.owner_id = current_user_id::text
          and pg_catalog.lower(
-           pg_catalog.coalesce(storage_object.metadata ->> 'mimetype', '')
+           coalesce(storage_object.metadata ->> 'mimetype', '')
          ) = reservation_mime_type
     ) then
       raise exception using errcode = 'P0002', message = 'PHOTO_NOT_UPLOADED';

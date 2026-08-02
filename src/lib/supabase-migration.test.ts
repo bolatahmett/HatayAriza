@@ -27,6 +27,10 @@ function getPolicySql(policyName: string) {
 }
 
 describe('Supabase migration security contract', () => {
+  it('keeps SQL conditional expressions valid inside hardened functions', () => {
+    expect(sql).not.toMatch(/\bpg_catalog\.coalesce\s*\(/i);
+  });
+
   it('keeps report, confirmation, and photo usage append-only per account and UTC day', () => {
     expect(sql).toContain('create table if not exists private.account_daily_usage');
     expect(sql).toContain('primary key (user_id, usage_date)');
