@@ -27,8 +27,27 @@ describe('AccountControl', () => {
       />,
     );
 
-    expect(screen.getByRole('status')).toHaveTextContent('Hesap durumu yükleniyor…');
+    expect(
+      screen.getByRole('status', { name: 'Hesap durumu yükleniyor' }),
+    ).toHaveTextContent('Hesap');
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('keeps an unavailable account state compact and accessible', () => {
+    render(
+      <AccountControl
+        email={null}
+        onSignIn={vi.fn()}
+        onSignOut={vi.fn()}
+        status="unavailable"
+      />,
+    );
+
+    expect(
+      screen.getByRole('status', {
+        name: 'Kimlik doğrulama şu anda kullanılamıyor',
+      }),
+    ).toHaveTextContent('Giriş yok');
   });
 
   it('masks authenticated email and signs out without exposing it', async () => {

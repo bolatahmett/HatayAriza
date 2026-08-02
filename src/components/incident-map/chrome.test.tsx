@@ -40,6 +40,23 @@ function SearchHarness({ initialExpanded = false }) {
   );
 }
 
+function MapControlsHarness() {
+  const [mapType, setMapType] = useState<'roadmap' | 'satellite' | 'terrain'>(
+    'roadmap',
+  );
+
+  return (
+    <MapControls
+      isLocating={false}
+      mapType={mapType}
+      onLocate={vi.fn()}
+      onMapTypeChange={setMapType}
+      onZoomIn={vi.fn()}
+      onZoomOut={vi.fn()}
+    />
+  );
+}
+
 function ReportDetailHarness({
   onExpandedChange,
   onFocusReport,
@@ -71,13 +88,16 @@ function ReportDetailHarness({
 }
 
 function IncidentDiscoveryHarness({
+  initialExpanded = true,
   onSelectReport,
   onReport,
 }: {
+  initialExpanded?: boolean;
   onSelectReport: (report: Report) => void;
   onReport: () => void;
 }) {
   const [selectedType, setSelectedType] = useState<IncidentType | null>(null);
+  const [expanded, setExpanded] = useState(initialExpanded);
   const discoveryReports: Report[] = [
     report,
     {
@@ -105,7 +125,9 @@ function IncidentDiscoveryHarness({
 
   return (
     <IncidentDiscoverySheet
+      expanded={expanded}
       onBack={() => setSelectedType(null)}
+      onExpandedChange={setExpanded}
       onReport={onReport}
       onSelectReport={onSelectReport}
       onSelectType={setSelectedType}
@@ -117,6 +139,55 @@ function IncidentDiscoveryHarness({
 }
 
 describe('citizen map chrome', () => {
+  it('keeps open incidents compact until the citizen expands them', async () => {
+    const user = userEvent.setup();
+    render(
+      <IncidentDiscoveryHarness
+        initialExpanded={false}
+        onReport={vi.fn()}
+        onSelectReport={vi.fn()}
+      />,
+    );
+
+    const disclosure = screen.getByRole('button', {
+      name: 'Açık bildirimleri göster',
+    });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('3 açık arıza')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Arıza Bildir' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Su, 2 arıza' })).not.toBeInTheDocument();
+
+    await user.click(disclosure);
+
+    expect(
+      screen.getByRole('button', { name: 'Açık bildirimleri gizle' }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Su, 2 arıza' })).toBeVisible();
+  });
+
+  it('collapses an expanded category without clearing the category selection', async () => {
+    const user = userEvent.setup();
+    render(
+      <IncidentDiscoveryHarness
+        onReport={vi.fn()}
+        onSelectReport={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Su, 2 arıza' }));
+    expect(screen.getByRole('list', { name: 'Su arızaları' })).toBeVisible();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Açık bildirimleri gizle' }),
+    );
+    expect(screen.queryByRole('list', { name: 'Su arızaları' })).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Açık bildirimleri göster' }),
+    );
+    expect(screen.getByRole('list', { name: 'Su arızaları' })).toBeVisible();
+  });
+
   it('moves from open category counts to confirmation-ranked incidents and back', async () => {
     const onReport = vi.fn();
     const onSelectReport = vi.fn();
@@ -215,14 +286,43 @@ describe('citizen map chrome', () => {
   it('exposes one clear geolocation control', () => {
     render(
       <MapControls
-        onLocate={vi.fn()}
         isLocating={false}
+        mapType="roadmap"
+        onLocate={vi.fn()}
+        onMapTypeChange={vi.fn()}
+        onZoomIn={vi.fn()}
+        onZoomOut={vi.fn()}
       />,
     );
 
     expect(
       screen.getAllByRole('button', { name: 'Konumumu bul' }),
     ).toHaveLength(1);
+  });
+
+  it('offers zoom commands and a controlled map type picker', async () => {
+    const user = userEvent.setup();
+    render(<MapControlsHarness />);
+
+    expect(screen.getByRole('button', { name: 'Yakınlaştır' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Uzaklaştır' })).toBeVisible();
+
+    const layerButton = screen.getByRole('button', {
+      name: 'Harita türü: Standart',
+    });
+    expect(layerButton).toHaveAttribute('aria-expanded', 'false');
+    await user.click(layerButton);
+
+    expect(screen.getByRole('button', { name: 'Standart' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await user.click(screen.getByRole('button', { name: 'Uydu' }));
+
+    expect(
+      screen.getByRole('button', { name: 'Harita türü: Uydu' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Standart' })).not.toBeInTheDocument();
   });
 
   it('keeps the primary report action singular and actionable', async () => {

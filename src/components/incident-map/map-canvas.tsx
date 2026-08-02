@@ -23,9 +23,18 @@ export type MapSearchResult = {
   point: MapPoint;
 };
 
+export type MapType = 'roadmap' | 'satellite' | 'terrain';
+
+const DEFAULT_ZOOM = 11.5;
+const MIN_ZOOM = 9;
+const MAX_ZOOM = 22;
+
 export type MapCanvasHandle = {
   flyTo: (center: MapPoint, zoom?: number) => void;
   searchPlaces: (query: string) => Promise<MapSearchResult[]>;
+  setMapType: (mapType: MapType) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
 };
 
 type MapCanvasProps = {
@@ -198,6 +207,23 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           mapRef.current?.panTo(nextCenter);
           mapRef.current?.setZoom(zoom);
         },
+        setMapType(mapType) {
+          mapRef.current?.setMapTypeId(mapType);
+        },
+        zoomIn() {
+          const map = mapRef.current;
+          if (!map) return;
+          const zoom = map.getZoom();
+          const currentZoom = typeof zoom === 'number' ? zoom : DEFAULT_ZOOM;
+          map.setZoom(Math.min(MAX_ZOOM, currentZoom + 1));
+        },
+        zoomOut() {
+          const map = mapRef.current;
+          if (!map) return;
+          const zoom = map.getZoom();
+          const currentZoom = typeof zoom === 'number' ? zoom : DEFAULT_ZOOM;
+          map.setZoom(Math.max(MIN_ZOOM, currentZoom - 1));
+        },
         async searchPlaces(query) {
           const map = mapRef.current;
           if (!map) throw new Error('Google Maps henüz hazır değil.');
@@ -264,11 +290,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
               lat: initialCenterRef.current.lat,
               lng: initialCenterRef.current.lng,
             },
-            zoom: 11.5,
-            minZoom: 11,
-            maxZoom: 17,
+            zoom: DEFAULT_ZOOM,
+            minZoom: MIN_ZOOM,
+            maxZoom: MAX_ZOOM,
             gestureHandling: 'greedy',
             mapTypeControl: false,
+            zoomControl: false,
             streetViewControl: false,
             fullscreenControl: false,
             clickableIcons: false,

@@ -18,9 +18,11 @@ const googleState = vi.hoisted(() => ({
   }) => void),
   mapContainer: null as HTMLElement | null,
   mapOptions: null as null | Record<string, unknown>,
+  currentZoom: 11.5,
   panTo: vi.fn(),
   pinOptions: [] as Array<Record<string, unknown>>,
   setOptions: vi.fn(),
+  setMapTypeId: vi.fn(),
   setZoom: vi.fn(),
 }));
 
@@ -29,6 +31,7 @@ vi.mock('@googlemaps/js-api-loader', () => {
     constructor(container: HTMLElement, options: Record<string, unknown>) {
       googleState.mapContainer = container;
       googleState.mapOptions = options;
+      googleState.currentZoom = Number(options.zoom ?? 11.5);
       container.classList.add('google-map-ready');
     }
 
@@ -44,12 +47,21 @@ vi.mock('@googlemaps/js-api-loader', () => {
       return { north: 37, south: 35.7, east: 37, west: 35.7 };
     }
 
+    getZoom() {
+      return googleState.currentZoom;
+    }
+
     panTo(point: unknown) {
       googleState.panTo(point);
     }
 
     setZoom(zoom: number) {
+      googleState.currentZoom = zoom;
       googleState.setZoom(zoom);
+    }
+
+    setMapTypeId(mapType: string) {
+      googleState.setMapTypeId(mapType);
     }
   }
 
@@ -171,9 +183,11 @@ describe('Google MapCanvas bridge', () => {
     googleState.mapClick = null;
     googleState.mapContainer = null;
     googleState.mapOptions = null;
+    googleState.currentZoom = 11.5;
     googleState.panTo.mockReset();
     googleState.pinOptions = [];
     googleState.setOptions.mockReset();
+    googleState.setMapTypeId.mockReset();
     googleState.setZoom.mockReset();
     baseProps.onLocationSelect.mockReset();
     baseProps.onReportSelect.mockReset();
@@ -198,6 +212,9 @@ describe('Google MapCanvas bridge', () => {
       expect.objectContaining({
         center: { lat: 36.2, lng: 36.2 },
         gestureHandling: 'greedy',
+        minZoom: 9,
+        maxZoom: 22,
+        zoomControl: false,
         zoom: 11.5,
       }),
     );
@@ -257,6 +274,56 @@ describe('Google MapCanvas bridge', () => {
       lat: 36.21,
     });
     expect(googleState.setZoom).toHaveBeenCalledWith(16);
+  });
+
+  it('changes zoom within the extended map limits', async () => {
+    const mapRef = createRef<MapCanvasHandle>();
+    render(
+      <MapCanvas
+        {...baseProps}
+        ref={mapRef}
+        selectingLocation={false}
+      />,
+    );
+    await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
+
+    act(() => mapRef.current?.zoomIn());
+    expect(googleState.setZoom).toHaveBeenLastCalledWith(12.5);
+
+    act(() => mapRef.current?.zoomOut());
+    expect(googleState.setZoom).toHaveBeenLastCalledWith(11.5);
+
+    googleState.currentZoom = 22;
+    act(() => mapRef.current?.zoomIn());
+    expect(googleState.setZoom).toHaveBeenLastCalledWith(22);
+
+    googleState.currentZoom = 9;
+    act(() => mapRef.current?.zoomOut());
+    expect(googleState.setZoom).toHaveBeenLastCalledWith(9);
+  });
+
+  it('applies every supported map type through the imperative handle', async () => {
+    const mapRef = createRef<MapCanvasHandle>();
+    render(
+      <MapCanvas
+        {...baseProps}
+        ref={mapRef}
+        selectingLocation={false}
+      />,
+    );
+    await waitFor(() => expect(googleState.mapOptions).not.toBeNull());
+
+    act(() => {
+      mapRef.current?.setMapType('roadmap');
+      mapRef.current?.setMapType('satellite');
+      mapRef.current?.setMapType('terrain');
+    });
+
+    expect(googleState.setMapTypeId.mock.calls).toEqual([
+      ['roadmap'],
+      ['satellite'],
+      ['terrain'],
+    ]);
   });
 
   it('searches Turkish addresses with Google Geocoding and normalizes results', async () => {

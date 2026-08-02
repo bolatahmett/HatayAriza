@@ -2,7 +2,9 @@
 
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock3,
   Megaphone,
   ShieldCheck,
@@ -16,6 +18,7 @@ import {
 import type { IncidentType, Report } from '@/types/report';
 
 type IncidentDiscoverySheetProps = {
+  expanded: boolean;
   reports: Report[];
   selectedType: IncidentType | null;
   selectedReportId: string | null;
@@ -23,9 +26,11 @@ type IncidentDiscoverySheetProps = {
   onBack: () => void;
   onSelectReport: (report: Report) => void;
   onReport: () => void;
+  onExpandedChange: (expanded: boolean) => void;
 };
 
 export function IncidentDiscoverySheet({
+  expanded,
   reports,
   selectedType,
   selectedReportId,
@@ -33,8 +38,10 @@ export function IncidentDiscoverySheet({
   onBack,
   onSelectReport,
   onReport,
+  onExpandedChange,
 }: IncidentDiscoverySheetProps) {
   const counts = getOpenIncidentCounts(reports);
+  const openReportCount = counts.reduce((total, item) => total + item.count, 0);
   const selectedReports = selectedType
     ? getOpenReportsByType(reports, selectedType)
     : [];
@@ -45,10 +52,39 @@ export function IncidentDiscoverySheet({
   return (
     <section
       aria-label="Arızalar"
-      className="safe-bottom rounded-t-[1.75rem] border border-b-0 border-ink/10 bg-paper/97 px-4 pb-4 pt-3 shadow-[0_-18px_60px_-32px_rgba(16,33,59,0.55)] backdrop-blur md:rounded-civic md:border md:p-4"
+      className="safe-bottom rounded-t-[1.75rem] border border-b-0 border-ink/10 bg-paper/97 px-3 pb-3 pt-2 shadow-[0_-18px_60px_-32px_rgba(16,33,59,0.55)] backdrop-blur md:rounded-civic md:border"
     >
-      <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-ink/15 md:hidden" />
+      {expanded ? (
+        <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-ink/15 md:hidden" />
+      ) : null}
 
+      <button
+        aria-controls="incident-discovery-content"
+        aria-expanded={expanded}
+        aria-label={
+          expanded ? 'Açık bildirimleri gizle' : 'Açık bildirimleri göster'
+        }
+        className="flex min-h-12 w-full items-center gap-3 rounded-2xl px-2 text-left transition hover:bg-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta"
+        onClick={() => onExpandedChange(!expanded)}
+        type="button"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block text-[11px] font-extrabold uppercase tracking-[0.14em] text-terracotta">
+            Açık bildirimler
+          </span>
+          <span className="mt-0.5 block text-sm font-extrabold text-ink">
+            {openReportCount} açık arıza
+          </span>
+        </span>
+        {expanded ? (
+          <ChevronDown aria-hidden="true" className="size-5 text-ink/45" />
+        ) : (
+          <ChevronUp aria-hidden="true" className="size-5 text-ink/45" />
+        )}
+      </button>
+
+      {expanded ? (
+        <div className="mt-2" id="incident-discovery-content">
       {selectedType && selectedMetadata ? (
         <div>
           <div className="mb-3 flex items-center gap-2">
@@ -112,13 +148,10 @@ export function IncidentDiscoverySheet({
             ))}
           </ul>
         </div>
-      ) : (
+          ) : (
         <div className="mb-3">
           <div className="mb-3">
-            <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-terracotta">
-              Açık bildirimler
-            </p>
-            <h2 className="mt-0.5 text-base font-extrabold text-ink">
+            <h2 className="text-base font-extrabold text-ink">
               Arıza türleri
             </h2>
           </div>
@@ -165,9 +198,11 @@ export function IncidentDiscoverySheet({
           )}
         </div>
       )}
+        </div>
+      ) : null}
 
       <button
-        className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-terracotta px-5 text-base font-extrabold text-white shadow-[0_12px_28px_-14px_rgba(201,85,50,0.75)] transition hover:-translate-y-0.5 hover:bg-[#b94b2c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta focus-visible:ring-offset-2"
+        className="mt-2 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-terracotta px-5 text-sm font-extrabold text-white shadow-[0_12px_28px_-14px_rgba(201,85,50,0.75)] transition hover:-translate-y-0.5 hover:bg-[#b94b2c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta focus-visible:ring-offset-2"
         onClick={onReport}
         type="button"
       >

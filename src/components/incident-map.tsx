@@ -12,6 +12,7 @@ import {
   type MapCanvasHandle,
   type MapPoint,
   type MapSearchResult,
+  type MapType,
 } from '@/components/incident-map/map-canvas';
 import { MapControls } from '@/components/incident-map/map-controls';
 import { MapHeader } from '@/components/incident-map/map-header';
@@ -135,6 +136,8 @@ export function IncidentMap() {
   const [deleting, setDeleting] = useState(false);
   const [desktopLayout, setDesktopLayout] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
+  const [incidentsExpanded, setIncidentsExpanded] = useState(false);
+  const [mapType, setMapType] = useState<MapType>('roadmap');
   const demoMode = !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
 
   const selectedReport = useMemo(
@@ -422,6 +425,11 @@ export function IncidentMap() {
   function changeSearchExpanded(expanded: boolean) {
     searchPreferenceSetRef.current = true;
     setSearchExpanded(expanded);
+  }
+
+  function changeMapType(nextMapType: MapType) {
+    setMapType(nextMapType);
+    mapRef.current?.setMapType(nextMapType);
   }
 
   function focusReport(report: Report, zoom = REPORT_FOCUS_ZOOM) {
@@ -934,7 +942,7 @@ export function IncidentMap() {
         filter={selectedIncidentType ?? 'All'}
         onDeleteReport={requestDeleteReport}
         onLocationSelect={selectLocation}
-        onMapReady={() => undefined}
+        onMapReady={() => mapRef.current?.setMapType(mapType)}
         onReportSelect={selectReport}
         onToggleConfirmation={(reportId) =>
           void toggleSelectedReportConfirmation(reportId)
@@ -947,7 +955,10 @@ export function IncidentMap() {
         selectingLocation={selectingLocation}
       />
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 p-3 md:p-6">
+      <section
+        aria-label="Harita araması"
+        className={`pointer-events-none absolute left-0 z-20 w-full p-3 md:top-0 md:w-[30rem] md:p-6 ${searchExpanded ? 'top-14' : 'top-0'}`}
+      >
         <div className="pointer-events-auto w-full md:max-w-[27rem]">
           <MapHeader
             demoMode={demoMode}
@@ -984,33 +995,46 @@ export function IncidentMap() {
           ) : null}
         </div>
 
-        <div className="pointer-events-auto mt-3 flex items-center justify-end md:max-w-[27rem]">
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <AccountControl
-              email={user?.email}
-              onSignIn={requestAccountSignIn}
-              onSignOut={() => void signOutAccount()}
-              status={authStatus}
-            />
-            <MapControls
-              isLocating={isLocating}
-              onLocate={locateCitizen}
-            />
-          </div>
-        </div>
-
         <div className="pointer-events-auto mt-2 md:max-w-[27rem]">
           <StatusNotice notice={notice} onDismiss={() => setNotice(null)} />
         </div>
-      </div>
+      </section>
+
+      <section
+        aria-label="Hesap işlemleri"
+        className="pointer-events-auto absolute right-3 top-3 z-30 md:right-6 md:top-6"
+      >
+        <AccountControl
+          email={user?.email}
+          onSignIn={requestAccountSignIn}
+          onSignOut={() => void signOutAccount()}
+          status={authStatus}
+        />
+      </section>
+
+      <section
+        aria-label="Harita kontrolleri"
+        className="pointer-events-auto absolute right-3 top-1/2 z-20 -translate-y-1/2 md:right-6"
+      >
+        <MapControls
+          isLocating={isLocating}
+          mapType={mapType}
+          onLocate={locateCitizen}
+          onMapTypeChange={changeMapType}
+          onZoomIn={() => mapRef.current?.zoomIn()}
+          onZoomOut={() => mapRef.current?.zoomOut()}
+        />
+      </section>
 
       <div className="absolute inset-x-0 bottom-0 z-20 md:bottom-6 md:left-6 md:right-auto md:w-[27rem]">
         <IncidentDiscoverySheet
+          expanded={incidentsExpanded}
           onBack={() => {
             setSelectedIncidentType(null);
             setSelectedReportId(null);
           }}
           onReport={requestStartReport}
+          onExpandedChange={setIncidentsExpanded}
           onSelectReport={selectReportFromList}
           onSelectType={(type) => {
             setSelectedIncidentType(type);
