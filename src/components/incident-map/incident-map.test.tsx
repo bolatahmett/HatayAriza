@@ -368,6 +368,60 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(getCurrentPosition).toHaveBeenCalledTimes(1);
   });
 
+  it('centers the map after successful geolocation', async () => {
+    let succeed: PositionCallback | undefined;
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: vi.fn((success: PositionCallback) => {
+          succeed = success;
+        }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Konumumu bul' }));
+    act(() => {
+      succeed?.({
+        coords: { latitude: 36.2027, longitude: 36.16 },
+      } as GeolocationPosition);
+    });
+
+    expect(mocks.flyTo).toHaveBeenCalledWith(
+      { lat: 36.2027, lng: 36.16 },
+      15,
+    );
+    expect(screen.queryByText('Konumunuz bulunuyor…')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [1, 'Konum izni kapalı. Tarayıcı veya site ayarlarından konum erişimini açıp tekrar deneyin.'],
+    [2, 'Konumunuz belirlenemedi. GPS veya ağ bağlantınızı kontrol edip tekrar deneyin.'],
+    [3, 'Konum alınırken zaman aşımı oluştu. Lütfen tekrar deneyin.'],
+    [99, 'Konumunuz alınamadı. Lütfen tekrar deneyin.'],
+  ] as const)('explains geolocation failure code %s', async (code, message) => {
+    let fail: PositionErrorCallback | undefined;
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: vi.fn(
+          (_success: PositionCallback, failure?: PositionErrorCallback | null) => {
+            fail = failure ?? undefined;
+          },
+        ),
+      },
+    });
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(await screen.findByRole('button', { name: 'Konumumu bul' }));
+    act(() => fail?.({ code } as GeolocationPositionError));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(message);
+    expect(mocks.flyTo).not.toHaveBeenCalled();
+  });
+
   it('shows Google address results and focuses the selected place', async () => {
     mocks.searchPlaces.mockResolvedValue([
       {
@@ -657,7 +711,7 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(screen.queryByText('Bu arıza artık kullanılamıyor.')).not.toBeInTheDocument();
   });
 
-  it('gates an anonymous confirmation and preserves the Apple target', async () => {
+  it('gates an anonymous confirmation and preserves the Google target', async () => {
     mocks.useAuth.mockImplementation(() =>
       authValue({ status: 'anonymous', user: null }),
     );
@@ -666,9 +720,9 @@ describe('IncidentMap citizen reporting flow', () => {
 
     await openSelectedReport(user);
     await user.click(screen.getByRole('button', { name: 'Bu arıza devam ediyor' }));
-    await user.click(screen.getByRole('button', { name: 'Apple ile devam et' }));
+    await user.click(screen.getByRole('button', { name: 'Google ile devam et' }));
 
-    expect(mocks.signIn).toHaveBeenCalledWith('apple', {
+    expect(mocks.signIn).toHaveBeenCalledWith('google', {
       kind: 'confirm',
       reportId: seedReport.id,
       createdAt: expect.any(Number),

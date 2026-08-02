@@ -50,6 +50,19 @@ const HATAY_CENTER: MapPoint = { lng: 36.2, lat: 36.2 };
 const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
 const REPORT_FOCUS_ZOOM = 16;
 
+function geolocationFailureMessage(code: number): string {
+  switch (code) {
+    case 1:
+      return 'Konum izni kapalı. Tarayıcı veya site ayarlarından konum erişimini açıp tekrar deneyin.';
+    case 2:
+      return 'Konumunuz belirlenemedi. GPS veya ağ bağlantınızı kontrol edip tekrar deneyin.';
+    case 3:
+      return 'Konum alınırken zaman aşımı oluştu. Lütfen tekrar deneyin.';
+    default:
+      return 'Konumunuz alınamadı. Lütfen tekrar deneyin.';
+  }
+}
+
 export function IncidentMap() {
   const mapRef = useRef<MapCanvasHandle | null>(null);
   const searchPreferenceSetRef = useRef(false);
@@ -870,12 +883,11 @@ export function IncidentMap() {
         setNotice(null);
         mapRef.current?.flyTo(nextCenter, 15);
       },
-      () => {
+      (error) => {
         setIsLocating(false);
         setNotice({
           tone: 'warning',
-          message:
-            'Konum izni verilmedi. Haritadan konumu seçebilirsiniz.',
+          message: geolocationFailureMessage(error.code),
         });
       },
       { enableHighAccuracy: true, timeout: 10_000 },
