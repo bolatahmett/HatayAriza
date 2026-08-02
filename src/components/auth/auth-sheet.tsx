@@ -1,7 +1,7 @@
 'use client';
 
 import * as Dialog from '@radix-ui/react-dialog';
-import { Apple, Chrome, LoaderCircle, X } from 'lucide-react';
+import { Chrome, LoaderCircle, X } from 'lucide-react';
 import type { AuthProviderName, PendingAuthIntent } from '@/lib/auth-intent';
 
 type AuthSheetProps = {
@@ -13,11 +13,6 @@ type AuthSheetProps = {
   onProvider: (provider: AuthProviderName) => void;
 };
 
-const providerCopy: Record<AuthProviderName, { idle: string; pending: string }> = {
-  google: { idle: 'Google ile devam et', pending: 'Google ile bağlanılıyor…' },
-  apple: { idle: 'Apple ile devam et', pending: 'Apple ile bağlanılıyor…' },
-};
-
 export function AuthSheet({
   open,
   intent,
@@ -27,6 +22,7 @@ export function AuthSheet({
   onProvider,
 }: AuthSheetProps) {
   const disabled = pendingProvider !== null;
+  const googlePending = pendingProvider === 'google';
 
   return (
     <Dialog.Root onOpenChange={onOpenChange} open={open}>
@@ -69,26 +65,19 @@ export function AuthSheet({
           ) : null}
 
           <div className="mt-6 grid gap-3">
-            {(['google', 'apple'] as const).map((provider) => {
-              const isPending = pendingProvider === provider;
-              const Icon = provider === 'google' ? Chrome : Apple;
-              return (
-                <button
-                  className="flex min-h-12 items-center justify-center gap-2 rounded-2xl border border-ink/15 bg-white px-4 text-sm font-extrabold text-ink transition hover:bg-ink/[0.03] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta focus-visible:ring-offset-2"
-                  disabled={disabled}
-                  key={provider}
-                  onClick={() => onProvider(provider)}
-                  type="button"
-                >
-                  {isPending ? (
-                    <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-                  ) : (
-                    <Icon aria-hidden="true" className="size-5" />
-                  )}
-                  {isPending ? providerCopy[provider].pending : providerCopy[provider].idle}
-                </button>
-              );
-            })}
+            <button
+              className="flex min-h-12 items-center justify-center gap-2 rounded-2xl border border-ink/15 bg-white px-4 text-sm font-extrabold text-ink transition hover:bg-ink/[0.03] disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta focus-visible:ring-offset-2"
+              disabled={disabled}
+              onClick={() => onProvider('google')}
+              type="button"
+            >
+              {googlePending ? (
+                <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <Chrome aria-hidden="true" className="size-5" />
+              )}
+              {googlePending ? 'Google ile bağlanılıyor…' : 'Google ile devam et'}
+            </button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

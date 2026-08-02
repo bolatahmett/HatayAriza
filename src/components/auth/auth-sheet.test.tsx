@@ -6,7 +6,7 @@ import { AuthSheet } from '@/components/auth/auth-sheet';
 const intent = { kind: 'report' as const, createdAt: 1 };
 
 describe('AuthSheet', () => {
-  it('offers Google and Apple sign-in with the privacy explanation', async () => {
+  it('offers only Google sign-in with the privacy explanation', async () => {
     const user = userEvent.setup();
     const onProvider = vi.fn();
 
@@ -22,17 +22,17 @@ describe('AuthSheet', () => {
     );
 
     expect(screen.getByRole('dialog', { name: 'Giriş yap' })).toBeVisible();
+    expect(screen.getByText(/e-posta adresiniz hesap güvenliği/i)).toBeVisible();
     expect(
-      screen.getByText(/e-posta adresiniz hesap güvenliği/i),
-    ).toBeVisible();
+      screen.queryByRole('button', { name: /Apple ile/ }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Google ile devam et' }));
+    expect(onProvider).toHaveBeenCalledTimes(1);
     expect(onProvider).toHaveBeenCalledWith('google');
-    await user.click(screen.getByRole('button', { name: 'Apple ile devam et' }));
-    expect(onProvider).toHaveBeenCalledWith('apple');
   });
 
-  it('disables both providers while sign-in is pending', () => {
+  it('disables Google while sign-in is pending', () => {
     render(
       <AuthSheet
         error={null}
@@ -45,7 +45,7 @@ describe('AuthSheet', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Google ile bağlanılıyor…' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Apple ile devam et' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Apple ile/ })).not.toBeInTheDocument();
   });
 
   it('closes through its close button and announces an error', async () => {
