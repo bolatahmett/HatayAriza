@@ -425,6 +425,12 @@ export function IncidentMap() {
   function changeSearchExpanded(expanded: boolean) {
     searchPreferenceSetRef.current = true;
     setSearchExpanded(expanded);
+    if (expanded && !desktopLayout) setIncidentsExpanded(false);
+  }
+
+  function changeIncidentsExpanded(expanded: boolean) {
+    setIncidentsExpanded(expanded);
+    if (expanded && !desktopLayout) setSearchExpanded(false);
   }
 
   function changeMapType(nextMapType: MapType) {
@@ -959,7 +965,9 @@ export function IncidentMap() {
         aria-label="Harita araması"
         className={`pointer-events-none absolute left-0 z-20 w-full p-3 md:top-0 md:w-[30rem] md:p-6 ${searchExpanded ? 'top-14' : 'top-0'}`}
       >
-        <div className="pointer-events-auto w-full md:max-w-[27rem]">
+        <div
+          className={`pointer-events-auto md:w-full md:max-w-[27rem] ${searchExpanded ? 'w-full' : 'w-fit'}`}
+        >
           <MapHeader
             demoMode={demoMode}
             expanded={searchExpanded}
@@ -1014,7 +1022,13 @@ export function IncidentMap() {
 
       <section
         aria-label="Harita kontrolleri"
-        className="pointer-events-auto absolute right-3 top-1/2 z-20 -translate-y-1/2 md:right-6"
+        className={`pointer-events-auto absolute right-3 z-20 md:right-6 md:top-1/2 md:-translate-y-1/2 ${
+          incidentsExpanded
+            ? 'top-[4.5rem] translate-y-0'
+            : searchExpanded
+              ? 'top-[55%] -translate-y-1/2'
+              : 'top-1/2 -translate-y-1/2'
+        }`}
       >
         <MapControls
           isLocating={isLocating}
@@ -1034,7 +1048,7 @@ export function IncidentMap() {
             setSelectedReportId(null);
           }}
           onReport={requestStartReport}
-          onExpandedChange={setIncidentsExpanded}
+          onExpandedChange={changeIncidentsExpanded}
           onSelectReport={selectReportFromList}
           onSelectType={(type) => {
             setSelectedIncidentType(type);

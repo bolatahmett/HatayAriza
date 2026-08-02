@@ -538,6 +538,32 @@ describe('IncidentMap citizen reporting flow', () => {
     expect(screen.getByRole('button', { name: 'Adres ara' })).toBeVisible();
   });
 
+  it('keeps mobile search and incident discovery from expanding together', async () => {
+    setDesktopViewport(false);
+    const user = userEvent.setup();
+    render(<IncidentMap />);
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Açık bildirimleri göster' }),
+    );
+    expect(screen.getByRole('button', { name: 'Yol, 1 arıza' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Adres ara' }));
+    expect(screen.getByPlaceholderText('Adres veya mahalle ara')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Açık bildirimleri göster' }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Yol, 1 arıza' }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Açık bildirimleri göster' }),
+    );
+    expect(screen.getByRole('button', { name: 'Adres ara' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Yol, 1 arıza' })).toBeVisible();
+  });
+
   it('preserves a deliberate search choice across viewport changes', async () => {
     const viewport = setDesktopViewport(true);
     const user = userEvent.setup();
