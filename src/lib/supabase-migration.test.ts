@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const sql = readFileSync(
   resolve(process.cwd(), 'supabase-migration.sql'),
   'utf8',
-);
+).replace(/\r\n?/g, '\n');
 
 function getFunctionSql(schema: string, functionName: string) {
   const match = sql.match(
